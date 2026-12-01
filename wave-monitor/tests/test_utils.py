@@ -4,11 +4,20 @@ from __future__ import annotations
 
 import sys
 import unittest
+from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import utils  # noqa: E402
+
+
+def _kline_proc(dates, returncode=0):
+    """伪造 westock kline 的 markdown 输出。"""
+    rows = ["| date | open | last |", "| --- | --- | --- |"]
+    rows += [f"| {d} | 100 | 101 |" for d in dates]
+    return mock.Mock(returncode=returncode, stdout="\n".join(rows), stderr="")
 
 
 class _Stub:
@@ -92,6 +101,92 @@ class TradingDayTests(unittest.TestCase):
             st = utils.trading_day_status()
         self.assertEqual(set(st), {"date", "cn", "hk", "any"})
         self.assertRegex(st["date"], r"^\d{4}-\d{2}-\d{2}$")
+
+
+class HkIntradayProbeTests(unittest.TestCase):
+    """恒指日线集合缺当天时，用 60 分钟线兜底判断港股是否开市。
+
+    背景（2026-12-01 实盘误判）：交易日集合来自恒指**日线**，而日线收盘后才
+    生成；盘前 09:25 建的缓存必然不含当天，导致 12-01 这个正常交易日被判成
+    「港股休市」，3 只港股（00700/00772/01810）整天被跳过。
+    """
+
+    TODAY = datetime(2026, 12, 1, 11, 40)          # 周二，港股正常交易
+    DAILY = {"2026-11-27", "2026-11-30"}           # 盘前建的缓存：不含 12-01
+
+    def setUp(self):
+        utils._hk_probe_cache.clear()
+        self._patches = [
+            mock.patch.object(utils, "hk_trade_dates", lambda force=False: set(self.DAILY)),
+            mock.patch.object(utils, "sh_now", lambda: self.TODAY),
+            mock.patch.object(utils.os.path, "exists", lambda p: True),
+        ]
+        for p in self._patches:
+            p.start()
+
+    def tearDown(self):
+        for p in reversed(self._patches):
+            p.stop()
+        utils._hk_probe_cache.clear()
+
+    def test_open_day_falls_back_to_m60(self):
+        """日线集合缺当天，但分钟线有当天 → 判开市，且确实走的是 m60。"""
+        stamps = ["2026-11-30 16:00:00", "2026-12-01 10:30:00", "2026-12-01 11:30:00"]
+        with mock.patch.object(utils.subprocess, "run",
+                               return_value=_kline_proc(stamps)) as run:
+            self.assertTrue(utils.is_hk_trading_day(self.TODAY))
+        cmd = run.call_args[0][0]
+        self.assertEqual(cmd[cmd.index("--period") + 1], "m60")
+        self.assertEqual(cmd[cmd.index("--code") + 1], "hkHSI")
+
+    def test_m60_stamp_parsed(self):
+        """分钟线首列带时分秒，也要能抽出日期。
+
+        实盘踩过：只认裸日期 → 探针恒取到空集 → 修完仍判休市，白改一轮。
+        """
+        proc = _kline_proc(["2026-12-01 12:00:00", "2026-12-01 11:30:00", "2026-11-30 16:00:00"])
+        self.assertEqual(utils._kline_dates_from_stdout(proc.stdout), {"2026-12-01", "2026-11-30"})
+
+    def test_holiday_stays_closed(self):
+        """分钟线也没有当天（真休市，如圣诞）→ 仍判休市。"""
+        with mock.patch.object(utils.subprocess, "run",
+                               return_value=_kline_proc(["2026-11-28", "2026-11-30"])):
+            self.assertFalse(utils.is_hk_trading_day(self.TODAY))
+
+    def test_probe_failure_degrades_to_closed(self):
+        """探针取数失败（CLI 报错）→ 退化为休市，不抛异常、不阻断扫描。"""
+        with mock.patch.object(utils.subprocess, "run",
+                               return_value=_kline_proc([], returncode=1)):
+            self.assertFalse(utils.is_hk_trading_day(self.TODAY))
+
+    def test_weekend_skips_probe(self):
+        """周末不做探针，直接判休市，省一次进程。"""
+        saturday = datetime(2026, 12, 5, 11, 40)
+        with mock.patch.object(utils.subprocess, "run") as run:
+            self.assertFalse(utils.is_hk_trading_day(saturday))
+        run.assert_not_called()
+
+    def test_historical_gap_is_not_probed(self):
+        """历史日期不在集合里就是真休市，不该为它起进程。"""
+        past = datetime(2026, 11, 29, 15, 0)       # 周日，不在集合内
+        with mock.patch.object(utils.subprocess, "run") as run:
+            self.assertFalse(utils.is_hk_trading_day(past))
+        run.assert_not_called()
+
+    def test_probe_cached_within_ttl(self):
+        """同一轮扫描多次调用只探一次（market_open_on 会被反复调用）。"""
+        with mock.patch.object(utils.subprocess, "run",
+                               return_value=_kline_proc(["2026-12-01"])) as run:
+            for _ in range(5):
+                self.assertTrue(utils.is_hk_trading_day(self.TODAY))
+        self.assertEqual(run.call_count, 1)
+
+    def test_expected_bar_advances_after_fix(self):
+        """修好之后，m60 的「应已收线」基准推进到当天 11:30，缓存不再假新鲜。"""
+        with mock.patch.object(utils.subprocess, "run",
+                               return_value=_kline_proc(["2026-12-01"])):
+            bar = utils.expected_last_bar("m60", "hk", self.TODAY)
+        self.assertEqual(bar.strftime("%Y-%m-%d %H:%M"), "2026-12-01 11:30")
 
 
 if __name__ == "__main__":

@@ -24,7 +24,8 @@ CLOSE_LABELS = {
 }
 CLOSE_LABELS_60M = CLOSE_LABELS["cn"]   # 兼容旧引用
 HK_CACHE = PROJECT_DIR / "data" / "hk_trade_dates.json"
-HK_CACHE_TTL = 12 * 3600   # 恒指日历缓存半天，够覆盖盘中判断
+HK_CACHE_TTL = 12 * 3600   # 恒指日历缓存半天；集合只随收盘更新，盘中缺当天由分钟线探针兜底
+HK_M60_PROBE_TTL = 300     # 分钟线探针结果缓存 5 分钟，避免一轮扫描内反复起进程
 # 日线收盘后数据稳定时间：港股晚一小时
 DAILY_CLOSE = {"cn": "15:05", "hk": "16:05"}
 DAILY_CLOSE_HHMM = DAILY_CLOSE["cn"]
@@ -103,11 +104,31 @@ def is_trading_day(now: datetime | None = None) -> bool:
     return now.strftime("%Y-%m-%d") in dates
 
 
+def _kline_dates_from_stdout(stdout: str) -> set[str]:
+    """从 westock kline 的 markdown 表格里抽出首列日期。
+
+    日线首列是 `2026-12-01`，分钟线是 `2026-12-01 12:00:00`，统一取前 10 位。
+    """
+    dates: set[str] = set()
+    for line in (stdout or "").splitlines():
+        line = line.strip()
+        if not line.startswith("|"):
+            continue
+        cell = line.strip("|").split("|")[0].strip()
+        hit = re.match(r"(\d{4}-\d{2}-\d{2})", cell)
+        if hit:
+            dates.add(hit.group(1))
+    return dates
+
+
 def hk_trade_dates(force: bool = False) -> set[str] | None:
     """港股交易日集合：取恒生指数日线的日期（指数每个交易日必有数据）。
 
     优先本机 westock CLI（与行情同源），缓存 12 小时。
     返回 None 表示无法获取，调用方需退化处理。
+
+    注意：日线在**收盘后**才生成，盘前建的集合必然不含当天，所以这个集合
+    只用于判断历史交易日，不能单独用来判断「今天开不开市」。
     """
     if not force and HK_CACHE.exists() and time.time() - HK_CACHE.stat().st_mtime < HK_CACHE_TTL:
         try:
@@ -125,14 +146,7 @@ def hk_trade_dates(force: bool = False) -> set[str] | None:
         )
         if proc.returncode != 0:
             return None
-        dates = set()
-        for line in proc.stdout.splitlines():
-            line = line.strip()
-            if not line.startswith("|"):
-                continue
-            cell = line.strip("|").split("|")[0].strip()
-            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", cell):
-                dates.add(cell)
+        dates = _kline_dates_from_stdout(proc.stdout)
         if not dates:
             return None
         HK_CACHE.parent.mkdir(parents=True, exist_ok=True)
@@ -143,13 +157,61 @@ def hk_trade_dates(force: bool = False) -> set[str] | None:
         return None
 
 
+_hk_probe_cache: dict[str, tuple[float, bool | None]] = {}
+
+
+def hk_intraday_has_today(now: datetime | None = None) -> bool | None:
+    """用恒指 60 分钟线确认「今天港股有没有成交」。
+
+    日线集合盘中不含当天（当日日线收盘后才生成），单看集合会把开市日误判成
+    休市，进而让 3 只港股的 60 分钟扫描被整轮跳过。分钟线在盘中一定有当天
+    数据，用它兜底最准。返回 None 表示取不到，无法判断。
+    """
+    now = now or sh_now()
+    today = now.strftime("%Y-%m-%d")
+    hit = _hk_probe_cache.get(today)
+    if hit and time.time() - hit[0] < HK_M60_PROBE_TTL:
+        return hit[1]
+
+    cli = os.path.expanduser(os.environ.get("WESTOCK_CLI", "~/.local/bin/westock"))
+    if not os.path.exists(cli):
+        return None
+    try:
+        proc = subprocess.run(
+            [cli, "kline", "--code", "hkHSI", "--period", "m60", "--limit", "5"],
+            capture_output=True, text=True, timeout=40,
+        )
+        if proc.returncode != 0:
+            return None
+        dates = _kline_dates_from_stdout(proc.stdout)
+        value = None if not dates else (today in dates)
+    except Exception:  # noqa: BLE001 - 探针失败不阻断扫描，交由调用方退化
+        return None
+
+    _hk_probe_cache[today] = (time.time(), value)
+    return value
+
+
 def is_hk_trading_day(now: datetime | None = None) -> bool | None:
-    """港股是否开市。None = 日历取不到，无法判断。"""
+    """港股是否开市。None = 日历取不到，无法判断。
+
+    两步判断：日线集合里有当天 → 直接开市；集合里没有当天时，还需一次分钟线
+    探针确认，因为盘前建的集合必然缺当天，会把开市日误判为休市。
+    """
     now = now or sh_now()
     dates = hk_trade_dates()
     if dates is None:
         return None
-    return now.strftime("%Y-%m-%d") in dates
+    today = now.strftime("%Y-%m-%d")
+    if today in dates:
+        return True
+
+    # 只有问的就是「今天」且为工作日时才值得探一次：历史日期不在集合里就是
+    # 真休市，周末也不可能开市，都不该白起一个进程。
+    if today != sh_now().strftime("%Y-%m-%d") or now.weekday() >= 5:
+        return False
+    intraday = hk_intraday_has_today()
+    return False if intraday is None else intraday
 
 
 def is_any_trading_day(now: datetime | None = None) -> bool:
