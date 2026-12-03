@@ -20,6 +20,7 @@ from notifier import Notifier
 from scan_lock import ScanLock
 from state_store import StateStore
 import scan_log
+from trade_engine import TradeEngine
 from utils import (is_today_bar, load_config, market_of, setup_logging,
                    trading_day_status, turnover_multiple, validate_last_bar)
 
@@ -124,6 +125,14 @@ def _scan(cfg: dict, logger: logging.Logger, symbols: list[dict],
                        "请把 key 写入 ~/.env",
                        (cfg.get("notify", {}) or {}).get("webhook_key_env", "WECOM_WEBHOOK_KEY"))
     store = StateStore(logger=logger)
+    trader = TradeEngine(cfg, logger) if (cfg.get("trade") or {}).get("enabled") else None
+    if trader:
+        trader.prepare()
+        logger.info("模拟盘已启用：不设本金上限，下单时段 %s，标的 %s",
+                    "-".join(trader.order_window or ("不限",)),
+                    "全部监测标的" if not trader.symbols
+                    else "、".join(sorted(trader.symbols)))
+    scanned: dict[str, dict] = {}
     failures: list[str] = []
     items: list[dict] = []   # 本次扫描逐项结果，供看板留档
     pushed = 0
@@ -132,6 +141,7 @@ def _scan(cfg: dict, logger: logging.Logger, symbols: list[dict],
     for period in periods:
         # 同一周期一次批量取数：缓存已覆盖最新收线的标的直接不发请求
         batch = fetcher.fetch_batch(codes, period)
+        scanned[period] = batch
         for sym in symbols:
             code, name = str(sym["code"]), str(sym.get("name") or sym["code"])
             try:
@@ -193,6 +203,11 @@ def _scan(cfg: dict, logger: logging.Logger, symbols: list[dict],
 
                 logger.info("%s %s 命中 %s @ %s 价格 %.2f", code, period,
                             sig["signal"], bar_time, sig["close"])
+                if trader:
+                    try:
+                        trader.on_signal(payload, bar_time)
+                    except Exception as exc:  # noqa: BLE001 - 下单失败不影响推送
+                        logger.exception("模拟盘下单失败 %s %s: %s", code, period, exc)
                 if notifier.send_signal(payload):
                     store.mark(code, period, bar_time, sig["signal"])
                     pushed += 1
@@ -213,7 +228,8 @@ def _scan(cfg: dict, logger: logging.Logger, symbols: list[dict],
     if failures:
         notifier.send_alert(failures)
     logger.info("扫描完成：推送 %d 条，失败 %d 项", pushed, len(failures))
-    scan_log.record_run(items, pushed, failures, period_filter)
+    fills = trader.on_scan_end(scanned) if trader else []
+    scan_log.record_run(items, pushed, failures, period_filter, fills=fills)
     logger.info("本次结果已记入看板：output/扫描看板.html")
     return 1 if failures else 0
 

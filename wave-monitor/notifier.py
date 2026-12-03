@@ -61,6 +61,11 @@ class Notifier:
                        + f"> …共 {len(lines)} 项失败，此处只列前 {len(keep)} 项")
         return self._post(content)
 
+    def send_trade(self, order, stats: dict, name: str = "") -> bool:
+        """模拟盘成交回报：成交价 + 账户全貌（stats 来自 paper_report.summary）。"""
+        content = format_trade(order, stats, name)
+        return self._post(content)
+
     def _post(self, content: str) -> bool:
         if not self._rate_ok():
             return False
@@ -97,6 +102,42 @@ def fmt(value, suffix: str = "") -> str:
         return f"{float(value):.2f}{suffix}"
     except (TypeError, ValueError):
         return f"{value}{suffix}"
+
+
+def format_trade(order, stats: dict, name: str = "") -> str:
+    """成交通知：成交明细 + 总投入/持仓市值/仓位/盈亏。
+
+    口径：投入 = 累计买入 − 卖出回笼（净现金流出），盈亏 = 持仓市值 − 投入。
+    """
+    is_buy = order.side.value == "BUY"
+    side = "买入" if is_buy else "卖出"
+    tone = "warning" if is_buy else "info"
+    label = name or order.symbol
+    qty = order.filled_qty or order.qty
+    notional = qty * order.filled_price
+    slip = 0.0
+    if order.signal_price:
+        slip = (order.filled_price - order.signal_price) / order.signal_price * 100
+    invested = float(stats.get("invested") or 0)
+    mv = float(stats.get("market_value") or 0)
+    pnl = float(stats.get("pnl") or 0)
+    pnl_pct = stats.get("pnl_pct")
+    pct_txt = f"{pnl_pct:+.2f}%" if pnl_pct is not None else "—（投入已回本）"
+    ratio = float(stats.get("position_ratio") or 0)
+
+    return "\n".join([
+        f"## 波段助手 · 模拟{side}成交",
+        f'**{label}（{order.symbol}）** <font color="{tone}">{side} {qty} 股</font>',
+        f"> 成交价：{order.filled_price:.2f} 元 × {qty} 股 = {notional:,.2f} 元",
+        f"> 限价 {order.limit_price:.2f}｜信号价 {order.signal_price:.2f}"
+        f"（滑点 {slip:+.2f}%）",
+        f"> 费用：{order.fee:.2f} 元",
+        "**账户概览**",
+        f"> 总投入：{invested:,.2f} 元（累计买入，只增不减）",
+        f"> 持仓市值：{mv:,.2f} 元（占投入 {ratio:.2f}%）",
+        f"> 总盈亏：{pnl:+,.2f} 元（{pct_txt}）",
+        '<font color="comment">模拟盘成交，不涉及真实资金。</font>',
+    ])
 
 
 def format_signal(p: dict[str, Any]) -> str:

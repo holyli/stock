@@ -74,6 +74,28 @@ notify:
   webhook_key_env: WECOM_WEBHOOK_KEY  # 只写变量名；真实 key 存 ~/.env，绝不入 git
   max_per_minute: 15
 
+trade:
+  enabled: true           # 模拟盘开关；false 时完全不影响现有推送
+  mode: paper             # paper = 本地模拟撮合，不接任何券商
+  dry_run: false          # true 时只记「打算下的单」，不撮合
+  # 不设本金上限：买入不做资金校验。「投入」= 累计买入 − 卖出回笼，
+  # 空仓且从未交易时为 0，周转的钱不会被重复计入。
+  symbols: []             # 空 = 全部监测标的都生效模拟交易
+  lot_size:
+    default: 100          # A 股 100 股/手
+    hk00700: 100          # 港股按标的实际每手，缺失时用 default
+  order:
+    # 挂单价 = 实时价 ± 让价，再受信号价 ± 封顶约束，兼顾成交率与滑点控制
+    limit_pct: 0.002      # 相对实时价：买 +0.2% / 卖 -0.2%
+    max_slip_pct: 0.01    # 相对信号价：买最高 +1% / 卖最低 -1%
+    order_window: ["09:30", "15:00"]   # 只在此区间下单；16:35 / 18:30 只推信号
+    timeout_bars: 2       # 挂 2 根 K 线仍未成交则撤单
+  fee:
+    commission_rate: 0.0003
+    commission_min: 5.0
+    stamp_tax_cn_sell: 0.001
+    stamp_tax_hk: 0.001
+
 # 自选股清单：把下面的示例替换成你自己的标的
 symbols:
   # 港股（必须显式 hk 前缀；恒指相关标的收盘 16:00，晚于 A 股）
