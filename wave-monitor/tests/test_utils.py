@@ -191,3 +191,38 @@ class HkIntradayProbeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Ma7DevWarnTests(unittest.TestCase):
+    """追高风险提示（2026-12-04）：偏离超阈值时推送加一行警告，但不改判定。"""
+
+    @staticmethod
+    def _payload(**kw):
+        base = {"signal": "BUY", "period": "m60", "name": "测试", "symbol": "000001",
+                "time": "2026-12-04 10:30", "close": 100.0, "ma7": 100.0,
+                "ma13": 99.0, "ratio": 1.01, "fast": 100.0, "slow": 99.0,
+                "turnover": 1.2, "hold": True, "signal_mode": "ma7",
+                "ma7_dev_warn_pct": 2.0, "source": "westock", "rho": 1.0}
+        base.update(kw)
+        return base
+
+    def test_warns_when_deviation_exceeds(self):
+        from notifier import format_signal
+        out = format_signal(self._payload(close=105.0))
+        self.assertIn("追高阈值", out)
+        self.assertIn("+5.00%", out)
+
+    def test_silent_below_threshold(self):
+        from notifier import format_signal
+        out = format_signal(self._payload(close=101.0))
+        self.assertNotIn("追高阈值", out)
+
+    def test_no_warn_for_sell(self):
+        from notifier import format_signal
+        out = format_signal(self._payload(signal="SELL", close=105.0))
+        self.assertNotIn("追高阈值", out)
+
+    def test_disabled_when_zero(self):
+        from notifier import format_signal
+        out = format_signal(self._payload(close=105.0, ma7_dev_warn_pct=0))
+        self.assertNotIn("追高阈值", out)

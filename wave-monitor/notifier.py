@@ -169,6 +169,16 @@ def format_signal(p: dict[str, Any]) -> str:
                 dev = f"（快线下方 {abs(gap):.2f}%）"
         except (TypeError, ValueError, ZeroDivisionError):
             dev = ""
+        # 追高风险提示：偏离超过阈值时单独加一行，不改判定
+        warn_pct = float(p.get("ma7_dev_warn_pct") or 0)
+        risk_line = ""
+        try:
+            _gap = (float(p.get("close")) / float(p.get("ma7")) - 1) * 100
+        except (TypeError, ValueError, ZeroDivisionError):
+            _gap = 0.0
+        if signal == "BUY" and warn_pct > 0 and _gap > warn_pct:
+            risk_line = (f'> <font color="warning">⚠ 已站上快线 {_gap:+.2f}%，'
+                         f'超过 {warn_pct:g}% 追高阈值，注意回撤风险</font>')
         ma_line = (f"> 收盘={fmt(p.get('close'))} / MA7={fmt(p.get('ma7'))}{dev}"
                    f"；MA13={fmt(p.get('ma13'))}（参考）")
         if signal == "BUY" and not p.get("hold"):
@@ -185,6 +195,8 @@ def format_signal(p: dict[str, Any]) -> str:
         ma_line,
         f"> 换手率：{turnover}{vol}；状态：{hold}",
     ]
+    if risk_line:
+        lines.append(risk_line)
     if confirm:
         lines.append(f"> {confirm}")
     lines += [

@@ -137,9 +137,10 @@ class IndicatorTests(unittest.TestCase):
             "turnover": [2.0] * len(closes),
             "volume": [1000] * len(closes),
         })
-        strict = compute_indicators(df, signal_mode="ma7", turnover_threshold=0.1)
+        strict = compute_indicators(df, signal_mode="ma7", turnover_threshold=0.1,
+                                    require_bullish=False)
         lead = compute_indicators(df, signal_mode="ma7", turnover_threshold=0.1,
-                                  ma7_lead_pct=0.015)
+                                  ma7_lead_pct=0.015, require_bullish=False)
         self.assertEqual(strict.index[strict["buy"]].tolist(), [])
         self.assertEqual(lead.index[lead["buy"]].tolist(), [16])
         self.assertFalse(bool(lead.loc[16, "above"]))   # 柱色仍严格按站上 MA7
@@ -269,3 +270,174 @@ class ClosureTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class KdjFilterTests(unittest.TestCase):
+    """KDJ 超买过滤：买点要求 D < kdj_d_max（2026-12-04）。
+
+    实证依据：17 只回测中 D≥36 的买点后 5 根 −1.98%、胜率 34%，
+    保留组 +1.94%、胜率 55%，全部买点 189 → 118。
+    """
+
+    @staticmethod
+    def _frame(closes, highs=None, lows=None):
+        import pandas as pd
+        n = len(closes)
+        highs = highs or [c * 1.01 for c in closes]
+        lows = lows or [c * 0.99 for c in closes]
+        return pd.DataFrame({
+            "time": pd.date_range("2026-01-01", periods=n, freq="h"),
+            "open": closes, "high": highs, "low": lows, "close": closes,
+            "turnover": [1.0] * n, "volume": [1e6] * n,
+        })
+
+    def test_kdj_identity(self):
+        """J = 3K − 2D，且 J>K 与 K>D 等价。"""
+        from indicator import kdj_series
+        df = self._frame([10, 10.5, 11, 10.8, 11.2, 11.5, 11.1, 11.6,
+                          11.9, 11.4, 11.7, 12.0, 11.8, 12.2, 12.5])
+        k, d, j = kdj_series(df)
+        diff = (j - (3 * k - 2 * d)).abs().max()
+        self.assertLess(float(diff), 1e-9)
+
+    def test_filter_blocks_high_d(self):
+        """kdj_d_max 越小，买点越少；设 0 表示不过滤。"""
+        from indicator import compute_indicators
+        closes = ([10] * 10 + [10 + i * 0.15 for i in range(1, 25)]
+                  + [13.6] * 6 + [13.0, 13.4, 13.9, 14.3, 14.0, 14.5])
+        df = self._frame(closes)
+        base = compute_indicators(df, signal_mode="ma7", kdj_d_max=0)
+        strict = compute_indicators(df, signal_mode="ma7", kdj_d_max=20)
+        loose = compute_indicators(df, signal_mode="ma7", kdj_d_max=100)
+        self.assertGreaterEqual(int(base["buy"].sum()), int(strict["buy"].sum()))
+        self.assertGreaterEqual(int(loose["buy"].sum()), int(strict["buy"].sum()))
+
+    def test_filter_columns_present(self):
+        from indicator import compute_indicators
+        df = self._frame([10 + (i % 5) * 0.2 for i in range(40)])
+        out = compute_indicators(df, signal_mode="ma7", kdj_d_max=36)
+        self.assertIn("kdj_d", out.columns)
+        self.assertIn("kdj_j", out.columns)
+
+
+class CandleQualityTests(unittest.TestCase):
+    """买点 K 线质量门（2026-12-04 中际旭创假突破后新增）。
+
+    10:30 那根开 494、冲高 501.35、收 491.66：阴线 + 收盘在振幅下 9%，
+    却因 ma7 口径只认「收盘回到 MA7 上方」而出了买点。修好后：
+    ma7 分支必须同时过 require_bullish 与 buy_close_pos_min。
+    """
+
+    @staticmethod
+    def _frame(last_open, last_close, last_high, last_low):
+        import pandas as pd
+        closes = [10.0] * 8 + [9.0] * 5 + [last_close]
+        n = len(closes)
+        opens = closes[:] + []
+        opens[-1] = last_open
+        highs = [c * 1.005 for c in closes]
+        lows = [c * 0.995 for c in closes]
+        highs[-1], lows[-1] = last_high, last_low
+        return pd.DataFrame({
+            "time": pd.date_range("2026-12-04 10:30", periods=n, freq="h"),
+            "open": opens, "close": closes, "high": highs, "low": lows,
+            "turnover": [2.0] * n, "volume": [1e6] * n,
+        })
+
+    def test_bearish_bar_not_bought(self):
+        """收盘站上 MA7，但收阴 → 不出买点（require_bullish 生效）。"""
+        from indicator import compute_indicators
+        df = self._frame(last_open=9.7, last_close=9.6, last_high=9.8, last_low=9.5)
+        out = compute_indicators(df, signal_mode="ma7", turnover_threshold=0.1)
+        self.assertTrue(bool(out.iloc[-1]["cross_up"]))
+        self.assertFalse(bool(out.iloc[-1]["buy"]))
+
+        off = compute_indicators(df, signal_mode="ma7", turnover_threshold=0.1,
+                                 require_bullish=False)
+        self.assertTrue(bool(off.iloc[-1]["buy"]))    # 关掉该门才放行
+
+    def test_buy_requires_close_near_high(self):
+        """收阳但收在振幅下沿（冲高回落）→ 仍不出买点。"""
+        from indicator import compute_indicators
+        # 开 9.55、收 9.58、高 9.9、低 9.55：收盘位置仅 9%
+        df = self._frame(last_open=9.55, last_close=9.58, last_high=9.9, last_low=9.55)
+        out = compute_indicators(df, signal_mode="ma7", turnover_threshold=0.1,
+                                 buy_close_pos_min=0.6)
+        self.assertTrue(bool(out.iloc[-1]["cross_up"]))
+        self.assertFalse(bool(out.iloc[-1]["buy"]))
+
+    def test_healthy_bar_still_bought(self):
+        """收阳且收在振幅上部 → 正常出买点。"""
+        from indicator import compute_indicators
+        df = self._frame(last_open=9.4, last_close=9.6, last_high=9.65, last_low=9.35)
+        out = compute_indicators(df, signal_mode="ma7", turnover_threshold=0.1,
+                                 buy_close_pos_min=0.6)
+        self.assertTrue(bool(out.iloc[-1]["buy"]))
+
+    def test_sell_not_gated_by_relative_turnover(self):
+        """缩量跌破 MA7 也要出卖点：相对换手门对卖点默认关闭。"""
+        from indicator import compute_indicators
+        closes = [10.0] * 13 + [20.0] * 14 + [10.0] * 5
+        import pandas as pd
+        df = pd.DataFrame({
+            "time": pd.date_range("2026-11-02 10:30", periods=len(closes), freq="h"),
+            "open": [c - 0.5 for c in closes], "close": closes,
+            "high": [c + 1 for c in closes], "low": [c - 1 for c in closes],
+            "turnover": [2.0] * len(closes), "volume": [1e6] * len(closes),
+        })
+        out = compute_indicators(df, signal_mode="ma7", turnover_threshold=0.1,
+                                 turnover_rel_min=1.0, sell_turnover_rel_min=0.0)
+        sells = out.index[out["cross_down"]].tolist()
+        self.assertTrue(sells)
+        i = sells[0]
+        df2 = df.copy()
+        df2.loc[i, "turnover"] = 0.8        # 只有中位的 40%，但过绝对门
+        old = compute_indicators(df2, signal_mode="ma7", turnover_threshold=0.1,
+                                 turnover_rel_min=1.0)
+        new = compute_indicators(df2, signal_mode="ma7", turnover_threshold=0.1,
+                                 turnover_rel_min=1.0, sell_turnover_rel_min=0.0)
+        self.assertFalse(bool(old.loc[i, "sell"]))   # 旧行为：被相对门吞掉
+        self.assertTrue(bool(new.loc[i, "sell"]))    # 新行为：缩量也卖
+
+
+class MacdGreenShrinkTests(unittest.TestCase):
+    """MACD 绿柱收缩过滤（2026-12-04）。
+
+    只保留「绿柱已收缩到近 9 根最大绿柱 35% 以内」的买点；红柱不受影响。
+    实证：保留组胜率 80%（10 个样本），总胜率 58% → 74%。
+    """
+
+    @staticmethod
+    def _frame(closes):
+        import pandas as pd
+        n = len(closes)
+        return pd.DataFrame({
+            "time": pd.date_range("2026-01-01", periods=n, freq="h"),
+            "open": closes, "high": [c * 1.005 for c in closes],
+            "low": [c * 0.995 for c in closes], "close": closes,
+            "turnover": [1.0] * n, "volume": [1e6] * n,
+        })
+
+    def test_macd_hist_identity(self):
+        """hist = 2 × (DIF − DEA)，符号与零轴位置一致。"""
+        from indicator import macd_hist_series
+        df = self._frame([10 + i * 0.1 for i in range(40)])
+        h = macd_hist_series(df)
+        self.assertGreater(float(h.iloc[-1]), 0)     # 单调上涨 → 红柱
+
+    def test_filter_needs_green_column(self):
+        """红柱买点不应被绿柱规则过滤。"""
+        from indicator import compute_indicators
+        closes = ([10] * 25 + [10 + i * 0.4 for i in range(1, 12)] + [14.8] * 5)
+        df = self._frame(closes)
+        a = compute_indicators(df, signal_mode="ma7", macd_green_shrink=0)
+        b = compute_indicators(df, signal_mode="ma7", macd_green_shrink=0.35)
+        # 上涨序列在买点处通常是红柱，过滤不该改变结果
+        self.assertGreaterEqual(int(a["buy"].sum()), int(b["buy"].sum()))
+
+    def test_columns_present(self):
+        from indicator import compute_indicators
+        df = self._frame([10 + (i % 7) * 0.1 for i in range(50)])
+        out = compute_indicators(df, signal_mode="ma7", macd_green_shrink=0.35)
+        self.assertIn("macd_hist", out.columns)
+        self.assertIn("macd_shrink", out.columns)

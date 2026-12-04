@@ -69,11 +69,17 @@ def calculate(df, cfg: dict, period: str):
         turnover_rel_min=float(ind_cfg.get("turnover_rel_min", 0.0)),
         signal_shift=int(ind_cfg.get("signal_shift", 0) or 0),
         skip_buy_after_sell=bool(ind_cfg.get("skip_buy_after_sell", False)),
+        kdj_d_max=float(ind_cfg.get("kdj_d_max", 0.0) or 0.0),
+        buy_close_pos_min=float(ind_cfg.get("buy_close_pos_min", 0.0) or 0.0),
+        sell_turnover_rel_min=float(ind_cfg.get("sell_turnover_rel_min", 0.0) or 0.0),
+        ma7_max_dev_pct=float(ind_cfg.get("ma7_max_dev_pct", 0.0) or 0.0),
+        macd_green_shrink=float(ind_cfg.get("macd_green_shrink", 0.0) or 0.0),
     )
 
 
 def run_once(cfg: dict, logger: logging.Logger, period_filter: str | None = None,
-             symbol_filter: str | None = None, force: bool = False) -> int:
+             symbol_filter: str | None = None, force: bool = False,
+             trade_only: bool = False) -> int:
     status = trading_day_status()
     if not status["any"]:
         logger.info("%s：A 股与港股均休市，跳过本次扫描", status["date"])
@@ -96,13 +102,14 @@ def run_once(cfg: dict, logger: logging.Logger, period_filter: str | None = None
         # 不写看板：这一轮没有真的扫，写进去会破坏「四类之和 = 标的数」的统计
         return 0
     try:
-        return _scan(cfg, logger, symbols, period_filter, force)
+        return _scan(cfg, logger, symbols, period_filter, force, trade_only)
     finally:
         lock.release()
 
 
 def _scan(cfg: dict, logger: logging.Logger, symbols: list[dict],
-          period_filter: str | None, force: bool) -> int:
+          period_filter: str | None, force: bool, trade_only: bool = False) -> int:
+    ind_cfg = cfg.get("indicator", {}) or {}   # 第 219 行构造 payload 要用，勿删
     periods_cfg = cfg.get("periods", {}) or {}
     if period_filter:
         periods = [period_filter]
@@ -167,6 +174,24 @@ def _scan(cfg: dict, logger: logging.Logger, symbols: list[dict],
                     continue
 
                 bar_time = sig["time"]
+
+                if trade_only:
+                    # 补单模式：昨收信号次日执行。不推送、不推进推送水位，
+                    # 只把信号交给交易引擎（幂等键防止重复下单）。
+                    if sig["signal"] and trader:
+                        try:
+                            trader.on_signal(
+                                {"symbol": code, "period": period,
+                                 "signal": sig["signal"], "close": sig["close"],
+                                 "time": bar_time}, bar_time)
+                        except Exception as exc:  # noqa: BLE001
+                            logger.exception("补单失败 %s %s: %s", code, period, exc)
+                        items.append(dict(code=code, name=name, period=period,
+                                          bar=bar_time, signal=sig["signal"],
+                                          state=sig["state"], close=sig["close"],
+                                          status="补单"))
+                    continue
+
                 if not force and not store.should_push(code, period, bar_time):
                     logger.debug("%s %s %s 已处理，跳过去重", code, period, bar_time)
                     continue
@@ -192,6 +217,7 @@ def _scan(cfg: dict, logger: logging.Logger, symbols: list[dict],
                 payload = {
                     **sig,
                     "turnover_rel": turnover_multiple(clean),
+                    "ma7_dev_warn_pct": float(ind_cfg.get("ma7_dev_warn_pct", 0.0) or 0.0),
                     "symbol": code,
                     "name": name,
                     "period": period,
@@ -213,12 +239,14 @@ def _scan(cfg: dict, logger: logging.Logger, symbols: list[dict],
                     pushed += 1
                     items.append(dict(code=code, name=name, period=period, bar=bar_time,
                                       signal=sig["signal"], state=sig["state"],
-                                      close=sig["close"], status="已推送"))
+                                      close=sig["close"], ma7=sig.get("ma7"),
+                                      status="已推送"))
                 else:
                     failures.append(f"{name}({code}) {PERIOD_LABELS[period]} 推送失败")
                     items.append(dict(code=code, name=name, period=period, bar=bar_time,
                                       signal=sig["signal"], state=sig["state"],
-                                      close=sig["close"], status="失败：推送失败"))
+                                      close=sig["close"], ma7=sig.get("ma7"),
+                                      status="失败：推送失败"))
             except Exception as exc:  # noqa: BLE001 - 单标的失败不影响其他
                 logger.exception("%s %s 处理失败: %s", code, period, exc)
                 failures.append(f"{name}({code}) {PERIOD_LABELS[period]} 行情失败: {exc}")
@@ -229,7 +257,9 @@ def _scan(cfg: dict, logger: logging.Logger, symbols: list[dict],
         notifier.send_alert(failures)
     logger.info("扫描完成：推送 %d 条，失败 %d 项", pushed, len(failures))
     fills = trader.on_scan_end(scanned) if trader else []
-    scan_log.record_run(items, pushed, failures, period_filter, fills=fills)
+    pending = trader.pending_orders() if trader else []
+    scan_log.record_run(items, pushed, failures, period_filter,
+                        fills=fills, pending=pending)
     logger.info("本次结果已记入看板：output/扫描看板.html")
     return 1 if failures else 0
 
@@ -242,6 +272,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--period", choices=PERIODS, help="仅运行指定周期")
     parser.add_argument("--symbol", help="仅运行指定代码（调试用）")
     parser.add_argument("--force", action="store_true", help="忽略去重状态，适合 dry-run 验证")
+    parser.add_argument("--trade-only", action="store_true", dest="trade_only",
+                        help="补单模式：只把信号交给模拟盘，不推送、不推进去重水位")
     parser.add_argument("--live", action="store_true",
                         help="本次临时关闭 dry_run，真实推送（用于验证企微 webhook，不写回配置）")
     parser.add_argument("--code", help="回测标的，默认取配置第一只")
@@ -264,7 +296,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.backtest:
         from backtest import run_backtest
         return run_backtest(cfg, args, logger)
-    return run_once(cfg, logger, args.period, args.symbol, args.force)
+    return run_once(cfg, logger, args.period, args.symbol, args.force,
+                    trade_only=bool(getattr(args, "trade_only", False)))
 
 
 if __name__ == "__main__":

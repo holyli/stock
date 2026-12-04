@@ -62,6 +62,75 @@ def _symbol_names() -> dict[str, str]:
         return {}
 
 
+def realized(store: OrderStore | None = None) -> dict:
+    """按标的汇总结算：已实现盈亏 + 是否已完全清仓。
+
+    口径与账户成本一致——**加权平均成本、买入费计入成本、卖出费冲减收入**：
+      cost_total += 成交额 + 费   （买入）
+      cost_total -= 均价 × 卖出量 （卖出，均价 = 卖前 cost_total / 卖前持仓）
+      已实现盈亏  = 卖出成交额 − 卖出费 − 均价 × 卖出量
+    """
+    store = store or OrderStore()
+    names = _symbol_names()
+    book: dict[str, dict] = {}
+    for o in sorted(store.latest_states().values(),
+                    key=lambda x: (x.filled_at or x.created_at)):
+        if o.status != OrderStatus.FILLED or o.filled_qty <= 0:
+            continue
+        b = book.setdefault(o.symbol, {
+            "symbol": o.symbol, "qty": 0, "cost_total": 0.0,
+            "buy_qty": 0, "buy_cost": 0.0,
+            "sell_qty": 0, "sell_net": 0.0, "pnl": 0.0,
+            "first_buy": "", "last_sell": "", "sells": 0})
+        at = o.filled_at or o.created_at
+        if o.side == Side.BUY:
+            b["qty"] += o.filled_qty
+            b["cost_total"] += o.notional + o.fee
+            b["buy_qty"] += o.filled_qty
+            b["buy_cost"] += o.notional + o.fee
+            b["first_buy"] = b["first_buy"] or at
+        else:
+            if b["qty"] <= 0:          # 无持仓的卖单不参与成本核算
+                continue
+            avg = b["cost_total"] / b["qty"]
+            sold = min(o.filled_qty, b["qty"])
+            b["qty"] -= sold
+            b["cost_total"] -= avg * sold
+            b["sell_qty"] += sold
+            b["sell_net"] += o.notional - o.fee
+            b["pnl"] += o.notional - o.fee - avg * sold
+            b["last_sell"] = at
+            b["sells"] += 1
+            if b["qty"] <= 1e-9:
+                b["qty"], b["cost_total"] = 0, 0.0
+
+    closed, partial = [], []
+    for b in book.values():
+        if b["sells"] <= 0:
+            continue
+        out = {
+            "symbol": b["symbol"], "name": names.get(b["symbol"], b["symbol"]),
+            "qty": b["sell_qty"],
+            "buy_avg": round(b["buy_cost"] / b["buy_qty"], 4) if b["buy_qty"] else 0.0,
+            "sell_avg": round(b["sell_net"] / b["sell_qty"], 4) if b["sell_qty"] else 0.0,
+            "pnl": round(b["pnl"], 2),
+            "basis": round(b["buy_cost"] if b["qty"] <= 0 else
+                           b["sell_net"] - b["pnl"], 2),
+            "first_buy": b["first_buy"][:10], "last_sell": b["last_sell"][:10],
+            "first_buy_at": b["first_buy"], "last_sell_at": b["last_sell"],
+            "remain": b["qty"],
+        }
+        out["pnl_pct"] = round(out["pnl"] / out["basis"] * 100, 2) if out["basis"] else None
+        (closed if b["qty"] <= 0 else partial).append(out)
+    closed.sort(key=lambda x: x["last_sell_at"], reverse=True)
+    return {
+        "closed": closed,
+        "partial": partial,
+        "closed_pnl": round(sum(x["pnl"] for x in closed), 2),
+        "partial_pnl": round(sum(x["pnl"] for x in partial), 2),
+    }
+
+
 def summary(store: OrderStore | None = None) -> dict:
     """返回看板/通知需要的全部模拟盘数据。"""
     store = store or OrderStore()
@@ -99,6 +168,8 @@ def summary(store: OrderStore | None = None) -> dict:
         "note": o.note,
     } for o in store.latest_states(today).values()]
 
+    rz = realized(store)
+
     return {
         "invested": invested,
         "buy_amount": f["buy_amount"],
@@ -110,5 +181,9 @@ def summary(store: OrderStore | None = None) -> dict:
         "net_value": net_value,
         "periods": periods,
         "positions": positions,
+        "closed": rz["closed"],
+        "closed_pnl": rz["closed_pnl"],
+        "partial": rz["partial"],
+        "partial_pnl": rz["partial_pnl"],
         "today_orders": sorted(orders, key=lambda x: x["time"]),
     }

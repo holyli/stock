@@ -54,6 +54,9 @@ def run_backtest(cfg: dict, args, logger: logging.Logger) -> int:
         turnover_rel_min=float(ind_cfg.get("turnover_rel_min", 0.0)),
         signal_shift=int(ind_cfg.get("signal_shift", 0) or 0),
         skip_buy_after_sell=bool(ind_cfg.get("skip_buy_after_sell", False)),
+        kdj_d_max=float(ind_cfg.get("kdj_d_max", 0.0) or 0.0),
+        buy_close_pos_min=float(ind_cfg.get("buy_close_pos_min", 0.0) or 0.0),
+        sell_turnover_rel_min=float(ind_cfg.get("sell_turnover_rel_min", 0.0) or 0.0),
     )
 
     out_path = Path(args.output) if args.output else (

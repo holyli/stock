@@ -174,8 +174,16 @@ class PaperBroker(Broker):
 
     @staticmethod
     def _round_price(price: float, symbol: str) -> float:
-        """A 股最小变动 0.01；港股最小变动依价位不同，这里统一保留 3 位。"""
-        return round(price, 2) if market_of(symbol) == "cn" else round(price, 3)
+        """报价精度：港股统一 3 位；A 股股票 0.01、ETF/LOF 0.001。
+
+        ETF 若按 0.01 取整，0.4409 会被抹成 0.44，低于真实限价，容易买不到。
+        """
+        code = str(symbol)
+        if market_of(code) == "hk":
+            return round(price, 3)
+        if code.startswith(("5", "15", "16")):      # 沪 51/56/58、深 15/16 开头的 ETF/LOF
+            return round(price, 3)
+        return round(price, 2)
 
 
 def _now() -> str:

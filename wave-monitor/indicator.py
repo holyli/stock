@@ -86,6 +86,58 @@ def postprocess_signals(out: pd.DataFrame, shift: int = 0,
     return out
 
 
+def kdj_series(df: pd.DataFrame, n: int = 9, m1: int = 3,
+               m2: int = 3) -> tuple[pd.Series, pd.Series, pd.Series]:
+    """KDJ(9,3,3)：K = SMA(RSV,3)，D = SMA(K,3)，J = 3K − 2D。
+
+    注意 J>K 与 K>D 是同一个事件（J−K = 2(K−D)），所以「J 上穿 K」等价于
+    「K 上穿 D」，KDJ 系统里只有一个金叉。
+    """
+    llv = df["low"].rolling(n, min_periods=n).min()
+    hhv = df["high"].rolling(n, min_periods=n).max()
+    span = (hhv - llv).replace(0, np.nan)
+    rsv = (df["close"] - llv) / span * 100
+    k = rsv.ewm(alpha=1 / m1, adjust=False).mean()
+    d = k.ewm(alpha=1 / m2, adjust=False).mean()
+    return k, d, 3 * k - 2 * d
+
+
+def _close_pos(df: pd.DataFrame) -> pd.Series:
+    """收盘价在当根振幅中的位置，0=收在最低、1=收在最高。
+
+    一字板（high == low）没有振幅，视为收在最高（不因缺数据误杀）。
+    """
+    rng = (df["high"] - df["low"]).replace(0, np.nan)
+    pos = (df["close"] - df["low"]) / rng
+    return pos.where(pos.notna(), 1.0)
+
+
+def macd_hist_series(df: pd.DataFrame, fast: int = 12, slow: int = 26,
+                     sig: int = 9) -> pd.Series:
+    """MACD 柱（2 × (DIF − DEA)）。A 股习惯：正为红、负为绿。"""
+    ef = df["close"].ewm(span=fast, adjust=False).mean()
+    es = df["close"].ewm(span=slow, adjust=False).mean()
+    dif = ef - es
+    dea = dif.ewm(span=sig, adjust=False).mean()
+    return 2 * (dif - dea)
+
+
+def _macd_green_ok(out: pd.DataFrame, min_ratio: float, lookback: int = 9) -> pd.Series:
+    """绿柱是否已收缩到位。
+
+    绿柱（hist<0）且当前高度仍是近 lookback 根内最大绿柱的 min_ratio 倍以上
+    → 说明下跌动能没衰减，返回 False（该买点不合格）。红柱一律合格。
+    """
+    hist = macd_hist_series(out)
+    out["macd_hist"] = hist
+    abs_h = hist.abs()
+    green = hist < 0
+    gmax = abs_h.where(green).rolling(lookback, min_periods=1).max()
+    ratio = (abs_h / gmax).where(gmax > 0)
+    out["macd_shrink"] = ratio
+    return ~(green & (ratio > float(min_ratio))).fillna(False)
+
+
 def compute_indicators(
     df: pd.DataFrame,
     rho: float = 1.0,
@@ -97,6 +149,11 @@ def compute_indicators(
     turnover_rel_min: float = 0.0,
     signal_shift: int = 0,
     skip_buy_after_sell: bool = False,
+    kdj_d_max: float = 0.0,
+    buy_close_pos_min: float = 0.0,
+    sell_turnover_rel_min: float | None = None,
+    ma7_max_dev_pct: float = 0.0,
+    macd_green_shrink: float = 0.0,
 ) -> pd.DataFrame:
     """在归一化行情上追加比值阈值状态机各列。
 
@@ -127,6 +184,14 @@ def compute_indicators(
                  提前使用未来一根的信息，只在复盘画图、与同花顺标注对齐时使用。
     skip_buy_after_sell: 丢弃「前一根是卖点」的买点（先平移再判断）。
                  压制震荡区卖完立刻回买的反复横跳，信号数 66→62、精度 56.1→56.5。
+    buy_close_pos_min: 买点要求**收盘价位于当根振幅的上部**（0~1，0 = 关闭）。
+                 2026-12-04 中际旭创假突破后新增：10:30 那根开 494、冲高 501.35、
+                 收 491.66，收盘仅在振幅下 9%，属典型冲高回落，却因「ma7 口径只认
+                 收盘回到 MA7 上方」被打成买点。0.6 = 收盘须在振幅上 40% 以上。
+    sell_turnover_rel_min: 卖点方向的相对换手门，独立于买点。
+                 None（默认）= 沿用 turnover_rel_min（旧行为）；0 = 关闭相对门，
+                 只保留绝对门。原因：跌破 MA7 的下跌根常常缩量，被相对门卡掉就
+                 卖不出去（2026-12-04 11:30 中际旭创即如此，1.157 倍临界被吞）。
     """
     out = normalize_columns(df)
     empty_cols = dict(ma7=pd.Series(dtype=float), ma13=pd.Series(dtype=float),
@@ -155,13 +220,27 @@ def compute_indicators(
     above = out["ratio"] > rho
     out["above"] = above
     bullish = out["close"] > out["open"]
-    turnover_ok = out["turnover"].fillna(0) >= float(turnover_threshold)
-    if float(turnover_rel_min) > 0:
+    base_ok = out["turnover"].fillna(0) >= float(turnover_threshold)
+    turnover_ok = base_ok
+    med = None
+    if float(turnover_rel_min) > 0 or (sell_turnover_rel_min or 0) > 0:
         # 相对换手门：跨标的可比，避免大盘股被绝对阈值一刀切掉
         med = (out["turnover"].rolling(20, min_periods=5).median()
                .bfill().ffill().fillna(0))
-        turnover_ok = turnover_ok & (out["turnover"].fillna(0) >= float(turnover_rel_min) * med)
+    if float(turnover_rel_min) > 0:
+        turnover_ok = base_ok & (out["turnover"].fillna(0) >= float(turnover_rel_min) * med)
+    # 卖点单独一门：None = 跟随买点（旧行为）；0 = 只用绝对门，不被缩量卡住
+    if sell_turnover_rel_min is None:
+        turnover_ok_sell = turnover_ok
+    elif float(sell_turnover_rel_min) > 0:
+        turnover_ok_sell = base_ok & (out["turnover"].fillna(0) >= float(sell_turnover_rel_min) * med)
+    else:
+        turnover_ok_sell = base_ok
     candle_ok = bullish if require_bullish else True
+    pos_ok = True
+    if float(buy_close_pos_min) > 0:
+        out["close_pos"] = _close_pos(out)
+        pos_ok = out["close_pos"] >= float(buy_close_pos_min)
 
     if signal_mode == "ma7":
         # 收盘价 vs 快线 MA7（快线系数 k1=1.0）：柱色严格按是否站上，
@@ -179,10 +258,26 @@ def compute_indicators(
         out["cross_down"] = ~over_fast & prev_over & valid
         out["hold"] = over_fast
         out["state"] = np.where(over_fast, "持有", "观望")
-        out["buy"] = out["cross_up"] & turnover_ok
-        # 卖点同样过换手门：2026-11-25 标定显示两侧同门比只卡买精度更高、
-        # 且能滤掉缩量假跌破（±1 根口径下精度 66% / 召回 57%）
-        out["sell"] = out["cross_down"] & turnover_ok
+        # 买点除「回到 MA7 上方」外还要过 K 线质量：收阳（require_bullish）+
+        # 收盘位于振幅上部（buy_close_pos_min）。缺了这两道，冲高回落的阴线
+        # 也会被打成买点（2026-12-04 中际旭创）。
+        out["buy"] = out["cross_up"] & turnover_ok & candle_ok & pos_ok
+        if float(kdj_d_max) > 0:
+            # KDJ 超买过滤：D 已偏高时不出买点（2026-12-04 17 只回测：
+            # 砍掉的 D≥36 买点后 5 根 −1.98%、胜率 34%，保留组 +1.94%、55%）
+            _k, _d, _j = kdj_series(out)
+            out["kdj_d"], out["kdj_j"] = _d, _j
+            out["buy"] = out["buy"] & (_d < float(kdj_d_max)).fillna(False)
+        if float(ma7_max_dev_pct) > 0:
+            # 追高过滤：收盘价高于 MA7 超过 N% 的买点不做（回测 2% 最优：
+            # 胜率 50%→56%，砍掉的 30 个买点胜率仅 40%）
+            out["ma7_dev_pct"] = (out["close"] - out["ma7"]) / out["ma7"] * 100
+            out["buy"] = out["buy"] & (out["ma7_dev_pct"] <= float(ma7_max_dev_pct)).fillna(False)
+        if float(macd_green_shrink) > 0:
+            # MACD 绿柱收缩过滤：绿柱没缩到近 9 根最大值的一定比例内 → 动能未衰竭
+            out["buy"] = out["buy"] & _macd_green_ok(out, float(macd_green_shrink))
+        # 卖点换手门可独立设置：默认不再要求放量（缩量跌破同样要卖）
+        out["sell"] = out["cross_down"] & turnover_ok_sell
         return postprocess_signals(out, signal_shift, skip_buy_after_sell)
 
     hold = (above & turnover_ok & candle_ok).astype(bool)
@@ -193,12 +288,21 @@ def compute_indicators(
         # 二买/二卖：同一轮趋势里从观望重新进入持有也算买点；
         # 从持有退回观望即卖点（含死叉，也含阳线/换手不达标导致的退出）
         prev_hold = hold.shift(1, fill_value=False)
-        out["buy"] = hold & ~prev_hold
+        out["buy"] = hold & ~prev_hold & pos_ok
         out["sell"] = ~hold & prev_hold
     else:
         # 传统口径：金叉只是必要条件，买点还要量价过滤通过；死叉即卖出
-        out["buy"] = out["cross_up"] & hold
+        out["buy"] = out["cross_up"] & hold & pos_ok
         out["sell"] = out["cross_down"]
+    if float(kdj_d_max) > 0:
+        _k, _d, _j = kdj_series(out)
+        out["kdj_d"], out["kdj_j"] = _d, _j
+        out["buy"] = out["buy"] & (_d < float(kdj_d_max)).fillna(False)
+    if float(ma7_max_dev_pct) > 0:
+        out["ma7_dev_pct"] = (out["close"] - out["ma7"]) / out["ma7"] * 100
+        out["buy"] = out["buy"] & (out["ma7_dev_pct"] <= float(ma7_max_dev_pct)).fillna(False)
+    if float(macd_green_shrink) > 0:
+        out["buy"] = out["buy"] & _macd_green_ok(out, float(macd_green_shrink))
     return postprocess_signals(out, signal_shift, skip_buy_after_sell)
 
 

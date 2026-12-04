@@ -111,16 +111,17 @@ class OrderStore:
         return latest
 
     def find_by_idem(self, idem_key: str) -> Order | None:
-        """幂等查询：该信号是否已经下过单（任何非终态或已成交）。"""
-        hit = None
+        """幂等查询：返回该幂等键的**最后一条**记录（含已撤销）。
+
+        之前遇到第一条 SUBMITTED 就 return，导致同一幂等键后来被撤销后，
+        再查仍返回那条 SUBMITTED，撤销等于失效、当天再也下不了单。
+        调用方应自行判断状态（CANCELLED / REJECTED 视为可重下）。
+        """
+        last = None
         for o in self.load_orders():
-            if o.idem_key != idem_key:
-                continue
-            if o.status in (OrderStatus.SUBMITTED, OrderStatus.PARTIALLY_FILLED,
-                            OrderStatus.FILLED):
-                return o
-            hit = o
-        return hit
+            if o.idem_key == idem_key:
+                last = o
+        return last
 
     def open_orders(self) -> list[Order]:
         """仍处于挂单状态的订单（崩溃恢复时重撮合）。"""
@@ -204,16 +205,18 @@ class OrderStore:
                         symbol=o.symbol, qty=o.filled_qty,
                         available=o.filled_qty, frozen=0,
                         cost_price=round((o.notional + o.fee) / o.filled_qty, 4),
-                        last_price=o.filled_price)
+                        last_price=0.0)   # 交给 _mark_prices 用实时价填充
                 else:
                     total_cost = pos.cost_price * pos.qty + o.notional + o.fee
                     pos.qty += o.filled_qty
                     pos.available += o.filled_qty
                     pos.cost_price = round(total_cost / pos.qty, 4)
+                    pos.last_price = 0.0
             else:
                 if pos is not None:
                     pos.qty -= o.filled_qty
                     pos.available -= o.filled_qty
+                    pos.last_price = 0.0
                     if pos.qty <= 0:
                         rebuilt.pop(o.symbol, None)
         account.positions = rebuilt
