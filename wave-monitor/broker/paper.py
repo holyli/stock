@@ -108,11 +108,15 @@ class PaperBroker(Broker):
                 pos.frozen += order.qty
             pos.cost_price = round(total_cost / pos.qty, 4)
             pos.last_price = order.filled_price
+            # 四条退出规则的计时与峰值以「最近成交买点」为准，加仓即重置
+            pos.buy_date = str(order.filled_at)[:10] or str(order.created_at)[:10]
+            pos.peak_price = float(order.filled_price)
             self.account.positions[order.symbol] = pos
         else:
             self.account.cash = round(self.account.cash + order.notional - order.fee, 2)
             pos = self.account.positions.get(order.symbol)
             if pos is not None:
+                # 减仓不重置 buy_date / peak_price；清仓时随 Position 一起移除
                 pos.qty -= order.qty
                 pos.available = max(0, pos.available - order.qty)
                 if pos.qty <= 0:

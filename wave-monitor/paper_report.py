@@ -33,21 +33,60 @@ def _period_return(daily: list[dict], days: int, current_nv: float) -> float | N
     return (current_nv / base - 1) * 100
 
 
+def _real_initial_cash(store: OrderStore) -> float:
+    """读账本文件里的真实本金。
+
+    不能走 load_account()——它默认 initial_cash=0.0，会把文件里的本金
+    覆盖成 0，导致"本金+注入"口径少算一笔本金、盈亏虚增。
+    """
+    try:
+        import json as _json
+        raw = _json.loads(store.account_path.read_text(encoding="utf-8"))
+        return float(raw.get("initial_cash") or 0.0)
+    except (OSError, ValueError):
+        return 0.0
+
+
 def flows(store: OrderStore) -> dict:
-    """从订单流水汇总买入/卖出金额与净投入。"""
-    buy_amt = sell_amt = 0.0
+    """从订单流水汇总买入/卖出金额、净投入与追加注入。
+
+    口径（2026-12-08 用户重定「总投入」）：
+    - **总投入 = 本金 + 余额不足时的追加注入之和**（卖出回笼的钱可用于后续
+      买入，不计入新增投入）。同笔资金反复周转不再被累计买入重复计入。
+    - cash_sim 按订单流重放模拟现金：买入时若 cash < need，把差额记为 injection
+      并把 cash 补到刚好够；卖出回笼加回。期末 cash_sim ≥ 0，且
+      cash_sim = 账本 cash + injection（注入的钱没真进账本，是"假设补足"）。
+    """
+    buy_amt = sell_amt = injection = 0.0
+    base_cash = _real_initial_cash(store)
+    cash_sim = base_cash
     for o in store.latest_states().values():
         if o.status != OrderStatus.FILLED or o.filled_qty <= 0:
             continue
         if o.side == Side.BUY:
             buy_amt += o.notional + o.fee      # 花出去的钱（含手续费）
+            need = o.notional + o.fee
+            if cash_sim < need:
+                inject = round(need - cash_sim, 2)
+                injection += inject
+                cash_sim = 0.0
+            else:
+                cash_sim = round(cash_sim - need, 2)
         else:
             sell_amt += o.notional - o.fee     # 收回来的钱（扣手续费）
+            cash_sim = round(cash_sim + o.notional - o.fee, 2)
     return {
         "buy_amount": round(buy_amt, 2),
         "sell_amount": round(sell_amt, 2),
-        # 投入 = 累计买入，只增不减；卖出回笼不冲减它
+        # 旧字段（累计买入）：净值曲线快照 trade_engine 仍在用，保持兼容
         "invested": round(buy_amt, 2),
+        # 新口径：总投入 = 本金 + 余额不足追加注入
+        "injection": round(injection, 2),
+        "total_invested": round(base_cash + injection, 2),
+        # 真实本金（供 trade_engine 计算注入制 pnl = cash+mv−本金）
+        "base_cash": round(base_cash, 2),
+        # 模拟现金（注入制重放，≥0）：= 账本 cash + injection
+        "cash_sim": round(cash_sim, 2),
     }
 
 
@@ -132,14 +171,20 @@ def realized(store: OrderStore | None = None) -> dict:
 
 
 def summary(store: OrderStore | None = None) -> dict:
-    """返回看板/通知需要的全部模拟盘数据。"""
+    """返回看板/通知需要的全部模拟盘数据。
+
+    总投入口径（2026-12-08 用户重定）：本金 + 余额不足追加注入，卖出回笼
+    的钱可周转复用、不计入新增投入。pnl = 账户现金 + 市值 − 本金（注入额
+    在"总权益 − 总投入"两侧抵消，故与注入金额无关）。
+    """
     store = store or OrderStore()
     acc = store.load_account()
     f = flows(store)
-    invested = f["invested"]
+    base_cash = _real_initial_cash(store)    # 真实本金（不走 load_account，防覆盖成0）
+    invested = f["total_invested"]           # 看板总投入 = 本金 + 追加注入
     mv = acc.market_value
-    # 盈亏 = 持仓市值 + 已回笼现金 − 累计买入
-    pnl = round(mv + f["sell_amount"] - invested, 2)
+    # 盈亏 = 期末总权益(账本现金+市值) − 本金；注入制的注入额两侧抵消
+    pnl = round(acc.cash + mv - base_cash, 2)
     pnl_pct = round(pnl / invested * 100, 2) if invested > 0 else None
     net_value = round(1 + pnl / invested, 6) if invested > 0 else 1.0
     ratio = round(mv / invested * 100, 2) if invested > 0 else 0.0

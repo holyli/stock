@@ -200,18 +200,24 @@ class OrderStore:
                 continue
             pos = rebuilt.get(o.symbol)
             if o.side.value == "BUY":
+                # 重建时一并恢复最近买点日与峰值（加仓以最后一笔为准）
+                buy_date = str(o.filled_at or o.created_at)[:10] or None
+                peak = float(o.filled_price or 0)
                 if pos is None:
                     rebuilt[o.symbol] = Position(
                         symbol=o.symbol, qty=o.filled_qty,
                         available=o.filled_qty, frozen=0,
                         cost_price=round((o.notional + o.fee) / o.filled_qty, 4),
-                        last_price=0.0)   # 交给 _mark_prices 用实时价填充
+                        last_price=0.0,   # 交给 _mark_prices 用实时价填充
+                        buy_date=buy_date, peak_price=peak)
                 else:
                     total_cost = pos.cost_price * pos.qty + o.notional + o.fee
                     pos.qty += o.filled_qty
                     pos.available += o.filled_qty
                     pos.cost_price = round(total_cost / pos.qty, 4)
                     pos.last_price = 0.0
+                    pos.buy_date = buy_date
+                    pos.peak_price = peak
             else:
                 if pos is not None:
                     pos.qty -= o.filled_qty

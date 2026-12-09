@@ -55,7 +55,7 @@ def hold_threshold(cfg: dict, period: str) -> float:
     return float(rule.get(key, 1.0 if period == "m60" else 0.5))
 
 
-def calculate(df, cfg: dict, period: str):
+def calculate(df, cfg: dict, period: str, code: str | None = None):
     ind_cfg = cfg.get("indicator", {}) or {}
     rule = ind_cfg.get("hold_rule", {}) or {}
     return compute_indicators(
@@ -73,7 +73,6 @@ def calculate(df, cfg: dict, period: str):
         buy_close_pos_min=float(ind_cfg.get("buy_close_pos_min", 0.0) or 0.0),
         sell_turnover_rel_min=float(ind_cfg.get("sell_turnover_rel_min", 0.0) or 0.0),
         ma7_max_dev_pct=float(ind_cfg.get("ma7_max_dev_pct", 0.0) or 0.0),
-        macd_green_shrink=float(ind_cfg.get("macd_green_shrink", 0.0) or 0.0),
     )
 
 
@@ -109,7 +108,8 @@ def run_once(cfg: dict, logger: logging.Logger, period_filter: str | None = None
 
 def _scan(cfg: dict, logger: logging.Logger, symbols: list[dict],
           period_filter: str | None, force: bool, trade_only: bool = False) -> int:
-    ind_cfg = cfg.get("indicator", {}) or {}   # 第 219 行构造 payload 要用，勿删
+    # 构造推送 payload 时要读 ma7_dev_warn_pct 等指标配置，勿删
+    ind_cfg = cfg.get("indicator", {}) or {}
     periods_cfg = cfg.get("periods", {}) or {}
     if period_filter:
         periods = [period_filter]
@@ -151,6 +151,14 @@ def _scan(cfg: dict, logger: logging.Logger, symbols: list[dict],
         scanned[period] = batch
         for sym in symbols:
             code, name = str(sym["code"]), str(sym.get("name") or sym["code"])
+
+            # ★ 按标的的 period 字段过滤：日线标的只跑 daily、m60 标的只跑 m60
+            #   period="both" 或省略时两个周期都跑（默认行为）
+            symbol_period = str(sym.get("period") or "both")
+            if symbol_period != "both" and symbol_period != period:
+                logger.debug("%s %s 跳过（标的配置为 %s 周期）",
+                             code, period, symbol_period)
+                continue
             try:
                 df, source = batch.get(code, (None, "skipped"))
                 if source == "skipped":
@@ -166,7 +174,7 @@ def _scan(cfg: dict, logger: logging.Logger, symbols: list[dict],
                                       status=f"跳过：{reason}"))
                     continue
 
-                sig = latest_signal(calculate(clean, cfg, period))
+                sig = latest_signal(calculate(clean, cfg, period, code=code))
                 if sig is None:
                     logger.info("%s %s: 有效 K 线不足，无法计算指标", code, period)
                     items.append(dict(code=code, name=name, period=period,
@@ -176,14 +184,24 @@ def _scan(cfg: dict, logger: logging.Logger, symbols: list[dict],
                 bar_time = sig["time"]
 
                 if trade_only:
-                    # 补单模式：昨收信号次日执行。不推送、不推进推送水位，
+                    # 补单模式：上一交易日信号次日执行。不推送、不推进推送水位，
                     # 只把信号交给交易引擎（幂等键防止重复下单）。
+                    # bypass_window=True：补单时跳过下单时段检查。
+                    # 2026-12-09 用户口径：
+                    #   · 日线 B/S 都补（收盘后才有信号，必须补否则无挂单时机）
+                    #   · m60 只补 SELL（产生卖点就要尽可能卖出止损）
+                    #   · m60 BUY 不补（未成交影响不大）
                     if sig["signal"] and trader:
+                        if period == "m60" and sig["signal"] == "BUY":
+                            # m60 买点未成交无需次日补单（用户 2026-12-09）
+                            logger.debug("%s %s m60 买点不补单", code, bar_time)
+                            continue
                         try:
                             trader.on_signal(
                                 {"symbol": code, "period": period,
                                  "signal": sig["signal"], "close": sig["close"],
-                                 "time": bar_time}, bar_time)
+                                 "time": bar_time}, bar_time,
+                                bypass_window=True)
                         except Exception as exc:  # noqa: BLE001
                             logger.exception("补单失败 %s %s: %s", code, period, exc)
                         items.append(dict(code=code, name=name, period=period,
@@ -257,11 +275,116 @@ def _scan(cfg: dict, logger: logging.Logger, symbols: list[dict],
         notifier.send_alert(failures)
     logger.info("扫描完成：推送 %d 条，失败 %d 项", pushed, len(failures))
     fills = trader.on_scan_end(scanned) if trader else []
+    # 补单模式：重挂昨日收盘撤单的 m60 卖单（2026-12-09 用户口径：
+    # 产生卖点就要尽可能卖出止损；挂单价=实时价×(1-limit_pct)）。
+    # 放在 on_scan_end 之后：_risk_exits 可能已按新幂等键重挂，这里检测
+    # 已有在挂卖单则跳过，避免重复。
+    if trade_only and trader:
+        try:
+            refills = trader.refill_cancelled_sells()
+            if refills:
+                logger.info("补单重挂 %d 笔昨日撤单卖单：%s",
+                            len(refills),
+                            ", ".join(f"{r['symbol']} {r['qty']}股@{r['limit']:.2f}"
+                                      for r in refills))
+        except Exception as exc:  # noqa: BLE001 - 补单失败不影响扫描主流程
+            logger.warning("补单重挂昨日撤单卖单失败: %s", exc)
     pending = trader.pending_orders() if trader else []
     scan_log.record_run(items, pushed, failures, period_filter,
                         fills=fills, pending=pending)
     logger.info("本次结果已记入看板：output/扫描看板.html")
     return 1 if failures else 0
+
+
+def run_matcher_once(cfg: dict, logger: logging.Logger, dry: bool = False) -> int:
+    """只撮合已挂单：不取 K 线、不算指标、不推信号（2026-12-08 方案 A+）。
+
+    dry=True 时全程只读：不 prepare（日切会写账本）、不落库、不推送。
+    """
+    status = trading_day_status()
+    if not status["any"]:
+        logger.info("%s：A 股与港股均休市，跳过撮合", status["date"])
+        return 0
+    lock = ScanLock(wait_seconds=0, logger=logger)   # 抢不到锁立即退出，不与扫描排队
+    if not lock.acquire():
+        logger.info("另一扫描/撮合实例正在运行，本次撮合跳过")
+        return 0
+    try:
+        trader = TradeEngine(cfg, logger)
+        if not dry:
+            trader.prepare()
+        res = trader.run_matcher(dry=dry)
+        logger.info("撮合完成：成交 %d 笔，重挂 %d 笔，撤单 %d 笔（请求 %d 次）",
+                    len(res["fills"]), len(res["refills"]),
+                    len(res["cancels"]), res["requests"])
+        # 有真实成交 → 刷新腾讯文档看板（带防抖，合并极短时间内多笔成交）
+        # 无成交不刷（避免每 5 分钟都推一次持仓微变）；dry 全程只读不推
+        if res["fills"] and not dry:
+            _refresh_board_for_match(cfg, logger)
+        return 0
+    finally:
+        lock.release()
+
+
+def run_backfill_once(cfg: dict, logger: logging.Logger, dry: bool = False) -> int:
+    """补单：读补单文件，逐条执行交易时段外的买卖点（2026-12-09 用户改）。
+
+    9:35 开盘后由 launchd 调用。幂等由 TradeEngine.on_signal 的
+    symbol|period|bar_time|signal 键挡住；每条执行后标记 done。
+    同时重挂昨日收盘撤单的 m60 卖单（保留原补单能力）。
+    dry=True 时只读不写（验收用）。
+    """
+    status = trading_day_status()
+    if not status["any"]:
+        logger.info("%s：A 股与港股均休市，跳过补单", status["date"])
+        return 0
+    lock = ScanLock(wait_seconds=0, logger=logger)
+    if not lock.acquire():
+        logger.info("另一扫描/撮合实例正在运行，本次补单跳过")
+        return 0
+    try:
+        trader = TradeEngine(cfg, logger)
+        if not dry:
+            trader.prepare()
+        out = trader.backfill_pending(dry=dry)
+        # 重挂昨日收盘撤单的 m60 卖单（2026-12-09 用户口径：产生卖点就要卖出止损）
+        refills = []
+        if not dry:
+            try:
+                refills = trader.refill_cancelled_sells()
+                if refills:
+                    logger.info("补单重挂 %d 笔昨日撤单卖单：%s",
+                                len(refills),
+                                ", ".join(f"{r['symbol']} {r['qty']}股@{r['limit']:.2f}"
+                                          for r in refills))
+            except Exception as exc:  # noqa: BLE001 - 重挂失败不影响补单主流程
+                logger.warning("补单重挂昨日撤单卖单失败: %s", exc)
+        logger.info("补单完成：%d 条（重挂 %d 笔）", len(out), len(refills))
+        # 有真实补单动作 → 刷新看板
+        if (out or refills) and not dry:
+            _refresh_board_for_match(cfg, logger)
+        return 0
+    finally:
+        lock.release()
+
+
+def _refresh_board_for_match(cfg: dict, logger: logging.Logger) -> None:
+    """matcher 成交后刷新看板并推腾讯文档（带防抖）。
+
+    买卖点/扫描轮推送不受防抖（有买卖点必刷）；此处只合并「极短时间内
+    多笔撮合成交」的重复推送。
+    """
+    try:
+        import scan_log
+        scan_log.render_board()
+        mcfg = (cfg.get("trade", {}) or {}).get("match", {}) or {}
+        debounce = max(1, int(mcfg.get("board_push_debounce_seconds", 60) or 60))
+        from board_push import push_board_throttled
+        pushed = push_board_throttled(debounce)
+        logger.info("看板刷新（matcher 成交）：%s",
+                    "已推送腾讯文档" if pushed else "防抖跳过（距上次不足冷却期）")
+    except Exception as exc:  # noqa: BLE001 - 看板刷新失败不影响撮合结果
+        logger.warning("matcher 成交后看板刷新失败: %s", exc)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -276,6 +399,12 @@ def build_parser() -> argparse.ArgumentParser:
                         help="补单模式：只把信号交给模拟盘，不推送、不推进去重水位")
     parser.add_argument("--live", action="store_true",
                         help="本次临时关闭 dry_run，真实推送（用于验证企微 webhook，不写回配置）")
+    parser.add_argument("--match-only", action="store_true", dest="match_only",
+                        help="只撮合已挂单，不扫描不推送（分级撮合入口）")
+    parser.add_argument("--backfill", action="store_true", dest="backfill",
+                        help="补单：读补单文件，逐条执行交易时段外的买卖点（9:35 调用）")
+    parser.add_argument("--dry", action="store_true",
+                        help="与 --match-only 搭配：只判定不落库不推送，用于验收隔离性")
     parser.add_argument("--code", help="回测标的，默认取配置第一只")
     parser.add_argument("--bars", type=int, help="回测 K 线根数")
     parser.add_argument("--output", help="回测 CSV 输出路径")
@@ -296,6 +425,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.backtest:
         from backtest import run_backtest
         return run_backtest(cfg, args, logger)
+    if getattr(args, "backfill", False):
+        return run_backfill_once(cfg, logger, dry=bool(getattr(args, "dry", False)))
+    if getattr(args, "match_only", False):
+        return run_matcher_once(cfg, logger, dry=bool(getattr(args, "dry", False)))
     return run_once(cfg, logger, args.period, args.symbol, args.force,
                     trade_only=bool(getattr(args, "trade_only", False)))
 

@@ -18,6 +18,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from sell_rules import signal_sell_mask
+
 STANDARD_COLUMNS = ("time", "open", "close", "high", "low", "turnover", "volume")
 EXPORT_COLUMNS = ("time", "close", "ma7", "ma13", "fast", "slow", "ratio",
                   "cross_up", "cross_down", "hold", "state", "buy", "sell")
@@ -112,32 +114,6 @@ def _close_pos(df: pd.DataFrame) -> pd.Series:
     return pos.where(pos.notna(), 1.0)
 
 
-def macd_hist_series(df: pd.DataFrame, fast: int = 12, slow: int = 26,
-                     sig: int = 9) -> pd.Series:
-    """MACD 柱（2 × (DIF − DEA)）。A 股习惯：正为红、负为绿。"""
-    ef = df["close"].ewm(span=fast, adjust=False).mean()
-    es = df["close"].ewm(span=slow, adjust=False).mean()
-    dif = ef - es
-    dea = dif.ewm(span=sig, adjust=False).mean()
-    return 2 * (dif - dea)
-
-
-def _macd_green_ok(out: pd.DataFrame, min_ratio: float, lookback: int = 9) -> pd.Series:
-    """绿柱是否已收缩到位。
-
-    绿柱（hist<0）且当前高度仍是近 lookback 根内最大绿柱的 min_ratio 倍以上
-    → 说明下跌动能没衰减，返回 False（该买点不合格）。红柱一律合格。
-    """
-    hist = macd_hist_series(out)
-    out["macd_hist"] = hist
-    abs_h = hist.abs()
-    green = hist < 0
-    gmax = abs_h.where(green).rolling(lookback, min_periods=1).max()
-    ratio = (abs_h / gmax).where(gmax > 0)
-    out["macd_shrink"] = ratio
-    return ~(green & (ratio > float(min_ratio))).fillna(False)
-
-
 def compute_indicators(
     df: pd.DataFrame,
     rho: float = 1.0,
@@ -153,7 +129,6 @@ def compute_indicators(
     buy_close_pos_min: float = 0.0,
     sell_turnover_rel_min: float | None = None,
     ma7_max_dev_pct: float = 0.0,
-    macd_green_shrink: float = 0.0,
 ) -> pd.DataFrame:
     """在归一化行情上追加比值阈值状态机各列。
 
@@ -273,11 +248,10 @@ def compute_indicators(
             # 胜率 50%→56%，砍掉的 30 个买点胜率仅 40%）
             out["ma7_dev_pct"] = (out["close"] - out["ma7"]) / out["ma7"] * 100
             out["buy"] = out["buy"] & (out["ma7_dev_pct"] <= float(ma7_max_dev_pct)).fillna(False)
-        if float(macd_green_shrink) > 0:
-            # MACD 绿柱收缩过滤：绿柱没缩到近 9 根最大值的一定比例内 → 动能未衰竭
-            out["buy"] = out["buy"] & _macd_green_ok(out, float(macd_green_shrink))
-        # 卖点换手门可独立设置：默认不再要求放量（缩量跌破同样要卖）
-        out["sell"] = out["cross_down"] & turnover_ok_sell
+        # 卖点公式集中在 sell_rules.signal_sell_mask（新增卖点规则只改那里）
+        # 换手门可独立设置：默认不再要求放量（缩量跌破同样要卖）
+        out["sell"] = signal_sell_mask(out, mode="ma7",
+                                       turnover_ok_sell=turnover_ok_sell)
         return postprocess_signals(out, signal_shift, skip_buy_after_sell)
 
     hold = (above & turnover_ok & candle_ok).astype(bool)
@@ -289,11 +263,13 @@ def compute_indicators(
         # 从持有退回观望即卖点（含死叉，也含阳线/换手不达标导致的退出）
         prev_hold = hold.shift(1, fill_value=False)
         out["buy"] = hold & ~prev_hold & pos_ok
-        out["sell"] = ~hold & prev_hold
+        out["sell"] = signal_sell_mask(out, mode="state",
+                                       turnover_ok_sell=turnover_ok_sell, hold=hold)
     else:
         # 传统口径：金叉只是必要条件，买点还要量价过滤通过；死叉即卖出
         out["buy"] = out["cross_up"] & hold & pos_ok
-        out["sell"] = out["cross_down"]
+        out["sell"] = signal_sell_mask(out, mode="cross",
+                                       turnover_ok_sell=turnover_ok_sell)
     if float(kdj_d_max) > 0:
         _k, _d, _j = kdj_series(out)
         out["kdj_d"], out["kdj_j"] = _d, _j
@@ -301,8 +277,6 @@ def compute_indicators(
     if float(ma7_max_dev_pct) > 0:
         out["ma7_dev_pct"] = (out["close"] - out["ma7"]) / out["ma7"] * 100
         out["buy"] = out["buy"] & (out["ma7_dev_pct"] <= float(ma7_max_dev_pct)).fillna(False)
-    if float(macd_green_shrink) > 0:
-        out["buy"] = out["buy"] & _macd_green_ok(out, float(macd_green_shrink))
     return postprocess_signals(out, signal_shift, skip_buy_after_sell)
 
 

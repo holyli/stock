@@ -48,6 +48,17 @@ notify:
   webhook_key_env: WECOM_WEBHOOK_KEY  # 仅变量名；值放 ~/.env，不写入本文件与日志
   max_per_minute: 15        # 企微机器人官方上限 20 条/分钟，留余量
 
+trade:                      # 模拟盘；四条退出规则的判定与优先级见 sell_rules.py
+  enabled: false            # 模板默认关闭，复制后按需要开启
+  risk:
+    stop_loss_pct: 6.0              # R2 累计亏损 ≥6%
+    preclose_stop_pct: 4.0          # R1 港股收盘前当日买入跌 ≥4%
+    preclose_minutes: 30            # 收盘前窗口长度
+    preclose_hk_only: false         # R1 覆盖所有股票；true 则仅港股
+    time_exit_days: 5               # R3 满 5 个交易日
+    time_exit_min_profit_pct: 3.0   # R3 收益 <3% 退出
+    trail_drawdown_pct: 8.0         # R4 高点回撤 ≥8% 退出
+
 symbols:                    # 多只自选股；代码 6 位字符串
   - code: "300750"
     name: "宁德时代"

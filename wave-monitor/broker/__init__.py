@@ -52,6 +52,11 @@ class Order:
     filled_at: str = ""
     fee: float = 0.0
     note: str = ""                   # 拒单/撤单原因
+    # 分级撮合（2026-12-08）：成交价来源、已撮合次数、上次撮合时刻、重挂次数
+    fill_source: str = ""            # quote=实时价撮合 / m1=分钟线回溯
+    match_attempts: int = 0
+    last_match_at: str = ""
+    refill_count: int = 0
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -79,6 +84,10 @@ class Position:
 
     A 股 T+1：当日买入进 frozen，次日日切转为 available。
     港股 T+0：买入直接进 available，不冻结。
+
+    buy_date / peak_price（2026-12-06 四条退出规则新增）：
+    记录最近成交买点日与其后的最高价，加仓时一并重置；
+    老账本缺字段时用默认值，R3/R4 不触发（见 sell_rules.evaluate_risk）。
     """
 
     symbol: str
@@ -87,6 +96,8 @@ class Position:
     frozen: int = 0                  # 当日买入，不可卖
     cost_price: float = 0.0          # 摊薄成本（含费用）
     last_price: float = 0.0          # 最新收盘价
+    buy_date: str | None = None       # 最近成交买点日 YYYY-MM-DD
+    peak_price: float = 0.0          # 自最近买点后的最高价（实时价采样）
 
     @property
     def market_value(self) -> float:

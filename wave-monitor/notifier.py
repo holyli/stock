@@ -66,6 +66,27 @@ class Notifier:
         content = format_trade(order, stats, name)
         return self._post(content)
 
+    def send_risk_exit(self, symbol: str, name: str = "", reason: str = "",
+                       source: str = "", qty: int = 0, price: float = 0.0,
+                       limit: float = 0.0) -> bool:
+        """风控卖出点通知：简短说明卖点产生原因（2026-12-06 用户要求）。
+
+        与成交通知分开：这是「为什么卖」的即时提示，成交后另有 send_trade。
+        """
+        label = name or symbol
+        src = {"stop": "累计亏损止损", "preclose": "收盘前持仓亏损",
+               "trail": "买点后高点回撤", "time_exit": "时间退出"}.get(
+            source, source or "风控")
+        lines = [
+            "## 波段助手 · 风控卖点",
+            f"**{label}（{symbol}）** <font color=\"info\">卖出</font>",
+            f"> 原因：{src}｜{reason}",
+        ]
+        if qty:
+            lines.append(f"> 可卖 {qty} 股"
+                         + (f" @ 限价 {limit:.2f}" if limit else ""))
+        return self._post("\n".join(lines))
+
     def _post(self, content: str) -> bool:
         if not self._rate_ok():
             return False
@@ -133,7 +154,7 @@ def format_trade(order, stats: dict, name: str = "") -> str:
         f"（滑点 {slip:+.2f}%）",
         f"> 费用：{order.fee:.2f} 元",
         "**账户概览**",
-        f"> 总投入：{invested:,.2f} 元（累计买入，只增不减）",
+        f"> 总投入：{invested:,.2f} 元（本金+余额不足追加，卖出可周转复用）",
         f"> 持仓市值：{mv:,.2f} 元（占投入 {ratio:.2f}%）",
         f"> 总盈亏：{pnl:+,.2f} 元（{pct_txt}）",
         '<font color="comment">模拟盘成交，不涉及真实资金。</font>',

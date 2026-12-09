@@ -14,13 +14,13 @@
     python tools/backtest_filter.py --dim ma7_dev --at 2.0
 
     # 阈值扫描
-    python tools/backtest_filter.py --dim macd_shrink --range 0.10,0.40,0.05
+    python tools/backtest_filter.py --dim kdj_d --range 30,50,2
 
     # 关掉现有过滤看原始信号
     python tools/backtest_filter.py --dim kdj_d --at 36 --no-base-filter
 
 口径说明：
-    - 基础买点默认用 config.yaml 的现有过滤（kdj_d_max / macd_green_shrink / ...）
+    - 基础买点默认用 config.yaml 的现有过滤（kdj_d_max / ma7_max_dev_pct / ...）
     - 前向收益默认看后 5 根（--fwd 可调），数据不足的样本直接排除
     - higher_is_bad=True 表示「值越大越该剔除」，即保留 value <= 阈值
 """
@@ -37,7 +37,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 import yaml  # noqa: E402
 
-from indicator import compute_indicators, kdj_series, macd_hist_series  # noqa: E402
+from indicator import compute_indicators, kdj_series  # noqa: E402
 from kline_cache import KlineCache  # noqa: E402
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -54,14 +54,6 @@ def _close_pos(df: pd.DataFrame) -> pd.Series:
     return (df["close"] - df["low"]) / rng
 
 
-def _macd_shrink(df: pd.DataFrame, lookback: int = 9) -> pd.Series:
-    hist = macd_hist_series(df)
-    abs_h = hist.abs()
-    green = hist < 0
-    gmax = abs_h.where(green).rolling(lookback, min_periods=1).max()
-    return (abs_h / gmax).where(gmax > 0)
-
-
 def _turnover_rel(df: pd.DataFrame) -> pd.Series:
     med = df["turnover"].rolling(20, min_periods=5).median().shift(1)
     return df["turnover"] / med.replace(0, np.nan)
@@ -74,8 +66,6 @@ DIMS = {
                   higher_is_bad=True, unit=""),
     "ma7_dev": dict(label="偏离 MA7 (%)", fn=_ma7_dev,
                     higher_is_bad=True, unit="%"),
-    "macd_shrink": dict(label="MACD 绿柱收缩比", fn=_macd_shrink,
-                        higher_is_bad=True, unit=""),
     "close_pos": dict(label="收盘位置 (0~1)", fn=_close_pos,
                       higher_is_bad=False, unit=""),
     "turnover_rel": dict(label="量能倍数", fn=_turnover_rel,
@@ -97,7 +87,6 @@ def load_samples(periods: list[str], base_cfg: dict, fwd: int,
         skip_buy_after_sell=bool(base_cfg.get("skip_buy_after_sell", True)),
         kdj_d_max=float(base_cfg.get("kdj_d_max", 0.0)) if use_base_filter else 0.0,
         ma7_max_dev_pct=float(base_cfg.get("ma7_max_dev_pct", 0.0)) if use_base_filter else 0.0,
-        macd_green_shrink=float(base_cfg.get("macd_green_shrink", 0.0)) if use_base_filter else 0.0,
     )
 
     rows = []
@@ -191,8 +180,7 @@ def main() -> int:
 
     # 正在评估的维度必须从基础配置里摘掉，否则就是在「已被它过滤过的样本」上
     # 再扫一遍，结论会完全失真（第一次跑就踩了这个坑）
-    EXCLUDE = {"macd_shrink": "macd_green_shrink",
-               "ma7_dev": "ma7_max_dev_pct",
+    EXCLUDE = {"ma7_dev": "ma7_max_dev_pct",
                "kdj_d": "kdj_d_max"}
     if not args.no_base_filter:
         drop_key = EXCLUDE.get(args.dim)
@@ -202,8 +190,7 @@ def main() -> int:
 
     base_desc = ("原始买点（不过滤）" if args.no_base_filter else
                  f"kdj_d_max={ind.get('kdj_d_max', 0)} "
-                 f"ma7_max_dev_pct={ind.get('ma7_max_dev_pct', 0)} "
-                 f"macd_green_shrink={ind.get('macd_green_shrink', 0)}")
+                 f"ma7_max_dev_pct={ind.get('ma7_max_dev_pct', 0)}")
 
     samples, n_files = load_samples(periods, ind, args.fwd, not args.no_base_filter)
     if samples.empty:

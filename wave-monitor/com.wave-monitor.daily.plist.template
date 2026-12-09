@@ -4,25 +4,23 @@
 <dict>
     <key>Label</key>
     <string>com.wave-monitor.daily</string>
-    <!-- 日线买卖点：每个交易日 18:30 固定跑一次，只取日线，不取 60 分钟。
-         （60 分钟由 com.wave-monitor 在 10:33/11:33/14:03/15:05/15:10 各跑一次） -->
+    <!-- 日线兜底：WorkBuddy 主任务 18:30 跑日线，launchd 延后 3 分钟（18:33）兜底。
+         launchd_fallback.sh 会先查 WorkBuddy 是否刚跑过，已跑则跳过。 -->
     <key>ProgramArguments</key>
     <array>
-        <string>__PYTHON__</string>
-        <string>__PROJECT_DIR__/main.py</string>
-        <string>--once</string>
-        <string>--period</string>
+        <string>/bin/bash</string>
+        <string>__PROJECT_DIR__/launchd_fallback.sh</string>
         <string>daily</string>
     </array>
     <key>WorkingDirectory</key>
     <string>__PROJECT_DIR__</string>
     <key>StartCalendarInterval</key>
     <array>
-        <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>30</integer></dict>
-        <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>30</integer></dict>
-        <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>30</integer></dict>
-        <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>30</integer></dict>
-        <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>30</integer></dict>
+        <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>33</integer></dict>
+        <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>33</integer></dict>
+        <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>33</integer></dict>
+        <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>33</integer></dict>
+        <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>33</integer></dict>
     </array>
     <key>StandardOutPath</key>
     <string>__PROJECT_DIR__/logs/launchd.daily.out.log</string>

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.wave-monitor.matcher</string>
+    <!-- 统一撮合心跳（2026-12-08 用户改）：每 5 分钟拉起一次 main.py --match-only。
+         业务节奏在 config.yaml 的 trade.match：交易时间内只要有未完成挂单，
+         每 interval_seconds（默认 300s）撮一次；无挂单时进程立即退出、0 请求。
+         装载：launchctl bootstrap gui/501 ~/Library/LaunchAgents/com.wave-monitor.matcher.plist
+         卸载：launchctl bootout gui/501/com.wave-monitor.matcher -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>__PROJECT_DIR__/.venv/bin/python</string>
+        <string>__PROJECT_DIR__/main.py</string>
+        <string>--match-only</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>__PROJECT_DIR__</string>
+    <key>StartInterval</key>
+    <integer>300</integer>
+    <key>StandardOutPath</key>
+    <string>__PROJECT_DIR__/logs/launchd.matcher.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>__PROJECT_DIR__/logs/launchd.matcher.err.log</string>
+    <key>RunAtLoad</key>
+    <false/>
+    <key>KeepAlive</key>
+    <false/>
+    <key>LowPriorityIO</key>
+    <true/>
+</dict>
+</plist>

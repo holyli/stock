@@ -150,10 +150,12 @@ class LimitPriceTests(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def _signal(self, side, close, live):
+    def _signal(self, side, close, live, prev_close=None):
         from trade_engine import TradeEngine
         eng = TradeEngine(self.cfg, None, store=self.store)
         eng._price_cache = {"300750": live}      # 跳过真实行情请求
+        # 2026-12-08 三重封顶：_prev_close 默认不阻断（返回 0 → 仅用前两项）
+        eng._prev_close = lambda symbol: (prev_close if prev_close is not None else 0.0)
         return eng.on_signal({"symbol": "300750", "period": "m60",
                               "signal": side, "close": close},
                              "2026-12-02 14:00")
@@ -172,33 +174,41 @@ class LimitPriceTests(unittest.TestCase):
         o = self._signal("BUY", 208.42, 205.0)
         self.assertAlmostEqual(o.limit_price, round(205.0 * 1.002, 2))
 
-    def test_sell_limit_follows_live_without_floor(self):
-        """卖出侧已取消 -1% 下限（2026-12-04）：实时价多低就挂多低，保证能卖出。"""
+    def test_sell_signal_places_order_immediately(self):
+        """SELL 信号立即挂卖单（2026-12-09 用户改）：卖点出现即按实时价下浮挂单，
+        不再等 MA7 确认一根（旧 12-06 口径已废弃）。"""
         acc = self.store.load_account()
         acc.positions["300750"] = Position(symbol="300750", qty=100, available=100,
                                            cost_price=200.0, last_price=208.42)
         self.store.save_account(acc)
         o = self._signal("SELL", 208.42, 200.0)
-        self.assertAlmostEqual(o.limit_price, round(200.0 * 0.998, 2))
+        self.assertIsNotNone(o)                   # SELL 立即挂单
+        self.assertEqual(o.side.value, "SELL")
+        self.assertIn(o.status.value, ("SUBMITTED", "FILLED"))
 
     def test_falls_back_to_signal_price_when_live_missing(self):
+        """实时价缺失时回退到买点价×1.002；同时 mock 昨收缺失以隔离三重封顶干扰。"""
         from trade_engine import TradeEngine
+        from unittest.mock import patch
         eng = TradeEngine(self.cfg, None, store=self.store)
         eng._price_cache = {}                    # 行情取不到
-        o = eng.on_signal({"symbol": "300750", "period": "m60",
-                           "signal": "BUY", "close": 208.42}, "2026-12-02 14:00")
+        with patch.object(TradeEngine, "_prev_close", return_value=0.0):  # 昨收也取不到
+            o = eng.on_signal({"symbol": "300750", "period": "m60",
+                               "signal": "BUY", "close": 208.42}, "2026-12-02 14:00")
         self.assertAlmostEqual(o.limit_price, round(208.42 * 1.002, 2))
 
-    def test_max_units_blocks_adding_same_symbol(self):
-        """已持有一手又出买点 → 不再加仓（2026-12-04 中际旭创翻倍教训）。"""
+    def test_adding_same_symbol_allowed_after_units_removed(self):
+        """2026-12-09 用户改：移除 max_units_per_symbol 手数上限后，
+        已持有一手又出买点 → 允许加仓（不再因手数上限被拦）。"""
         acc = self.store.load_account()
         acc.positions["300750"] = Position(symbol="300750", qty=100, available=100,
                                            cost_price=200.0, last_price=208.42)
         self.store.save_account(acc)
-        self.assertIsNone(self._signal("BUY", 208.42, 208.42))
+        o = self._signal("BUY", 208.42, 208.42)
+        self.assertIsNotNone(o)
 
     def test_max_units_zero_allows_adding(self):
-        """max_units_per_symbol: 0 = 不限，恢复加仓。"""
+        """max_units_per_symbol 配置字段保留兼容（0 或任意值）→ 仍允许加仓。"""
         from trade_engine import TradeEngine
         self.cfg["trade"]["order"]["max_units_per_symbol"] = 0
         acc = self.store.load_account()
@@ -212,8 +222,30 @@ class LimitPriceTests(unittest.TestCase):
         self.assertIsNotNone(o)
         self.assertEqual(o.qty, 100)
 
+    # ---- 2026-12-08 三重封顶：min(实时价×1.002, 买点价×1.01, 昨收×1.03) ----
 
-class MinuteSweepTests(unittest.TestCase):
+    def test_buy_limit_capped_by_prev_close_plus_3pct(self):
+        """昨收×1.03 是最小项时，封顶取它（防追高最强）。"""
+        # live=215, close=208.42, prev=200 → 三项：215.43 / 210.50 / 206.00
+        o = self._signal("BUY", 208.42, 215.0, prev_close=200.0)
+        self.assertAlmostEqual(o.limit_price, round(200.0 * 1.03, 2))
+
+    def test_buy_limit_still_capped_by_signal_when_prev_high(self):
+        """昨收很高时，买点价×1.01 仍是封顶（prev 不参与或更大）。"""
+        # live=215, close=208.42, prev=210 → 三项：215.43 / 210.50 / 216.30
+        o = self._signal("BUY", 208.42, 215.0, prev_close=210.0)
+        self.assertAlmostEqual(o.limit_price, round(208.42 * 1.01, 2))
+
+    def test_buy_limit_prev_close_missing_uses_signal_cap(self):
+        """昨收取不到（返回 0）→ 回退仅用实时价/买点价封顶（行为不变）。"""
+        o = self._signal("BUY", 208.42, 215.0, prev_close=0.0)
+        self.assertAlmostEqual(o.limit_price, round(208.42 * 1.01, 2))
+
+    def test_buy_limit_three_caps_min_applies(self):
+        """三项同时判断，取最小（三重中最严的生效）。"""
+        # live=100, close=99, prev=95 → 100.20 / 99.99 / 97.85 → 97.85
+        o = self._signal("BUY", 99.0, 100.0, prev_close=95.0)
+        self.assertAlmostEqual(o.limit_price, round(95.0 * 1.03, 2))
     """撮合改为「1 分钟线回溯，取最早触及时点」（2026-12-03 用户规则）。"""
 
     def setUp(self):
@@ -455,15 +487,15 @@ class MinBuyAmountTests(unittest.TestCase):
         self.assertEqual(self._engine()._buy_qty("300308", 470.50), 100)
 
     def test_scales_up_for_cheap_etf(self):
-        """0.437 元一手仅 43.7 元 → 加码到 ≥1 万的最小整手数。"""
+        """0.437 元一手仅 43.7 元 → 加码到 ≤1 万的最大整手数（向下取整）。"""
         qty = self._engine()._buy_qty("513180", 0.437)
-        self.assertEqual(qty, 22900)              # 229 手
-        self.assertGreaterEqual(qty * 0.437, 10000)
-        self.assertLess((qty - 100) * 0.437, 10000)
+        self.assertEqual(qty, 22800)              # 228 手
+        self.assertLessEqual(qty * 0.437, 10000)
+        self.assertGreater((qty + 100) * 0.437, 10000)
 
     def test_mid_price_stock_uses_multiple_lots(self):
-        """24 元的紫金矿业：一手 2416 元，需要 5 手才过万。"""
-        self.assertEqual(self._engine()._buy_qty("601899", 24.16), 500)
+        """24 元的紫金矿业：一手 2416 元，向下取整到 ≤1 万 → 4 手。"""
+        self.assertEqual(self._engine()._buy_qty("601899", 24.16), 400)
 
     def test_disabled_returns_one_lot(self):
         self.cfg["trade"]["order"]["min_buy_amount"] = 0
@@ -478,6 +510,9 @@ class RiskExitTests(unittest.TestCase):
         self.store = OrderStore(Path(self._tmp.name))
         self.cfg = {"trade": {"enabled": True, "symbols": [],
                               "order": {"limit_pct": 0.002},
+                              # 本类测「挂单等待/重挂/幂等」执行层：
+                              # 关掉立即撮合，否则卖单在 _risk_exits 里当场成交
+                              "match": {"instant": False},
                               "risk": {"stop_loss_pct": 6.0, "preclose_stop_pct": 4.0,
                                        "preclose_cn": ["14:50", "15:00"],
                                        "preclose_hk": ["15:45", "16:00"]}}}
@@ -490,6 +525,9 @@ class RiskExitTests(unittest.TestCase):
         eng = TradeEngine(self.cfg, None, store=self.store)
         eng._price_cache = {"300750": live}
         eng._after_close = lambda market="cn": False   # 默认盘中，风控持续检查
+        # 本类只测 R2 全时段止损 / R1 收盘前，把 _is_preclose 固定为 False：
+        # 否则测试会随真实时钟进入收盘前窗口而时序敏感（14:30-15:00）
+        eng._is_preclose = lambda symbol="": False
         return eng
 
     def _hold(self, cost=100.0, qty=100, available=100, symbol="300750"):
@@ -577,8 +615,76 @@ class RiskExitTests(unittest.TestCase):
         self.assertEqual(eng._risk_exits({"m60": {}}), [])
 
 
+class InstantFillTests(unittest.TestCase):
+    """立即撮合（2026-12-08 方案 A+）：下单当下用实时价判一次成交。
+
+    风控卖单限价 = 现价 ×(1-limit_pct)，现价本就高于限价，真实市场必然成交，
+    不再挂到下轮扫描（旧行为导致止损单最长等 60 分钟）。
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.store = OrderStore(Path(self._tmp.name))
+        self.cfg = {"trade": {"enabled": True, "symbols": [],
+                              "order": {"limit_pct": 0.002},
+                              "match": {"instant": True},
+                              "risk": {"stop_loss_pct": 6.0,
+                                       "preclose_stop_pct": 4.0,
+                                       "time_exit_days": 5,
+                                       "time_exit_min_profit_pct": 3.0,
+                                       "trail_drawdown_pct": 8.0}}}
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _hold(self, cost=100.0, qty=100):
+        acc = self.store.load_account()
+        acc.positions["300750"] = Position(symbol="300750", qty=qty,
+                                           available=qty, cost_price=cost,
+                                           last_price=cost)
+        self.store.save_account(acc)
+        return self.store.load_account()
+
+    def _engine(self, live):
+        from trade_engine import TradeEngine
+        eng = TradeEngine(self.cfg, None, store=self.store)
+        eng._price_cache = {"300750": live}
+        eng._after_close = lambda market="cn": False
+        eng._is_preclose = lambda symbol: False
+        eng._notify = lambda order: None
+        return eng
+
+    def test_risk_sell_fills_immediately_at_live_price(self):
+        eng = self._engine(live=93.0)          # 浮亏 -7% → R2
+        eng.account = self._hold(cost=100.0)
+        res = eng._risk_exits({"m60": {}})
+
+        self.assertEqual(len(res), 1)
+        self.assertEqual(self.store.open_orders(), [])          # 没有留下挂单
+        self.assertNotIn("300750", self.store.load_account().positions)
+
+        filled = [o for o in self.store.latest_states().values()
+                  if o.status == OrderStatus.FILLED]
+        self.assertEqual(len(filled), 1)
+        self.assertAlmostEqual(filled[0].filled_price, 93.0, places=3)
+        self.assertEqual(filled[0].fill_source, "quote")
+
+    def test_instant_disabled_keeps_order_pending(self):
+        self.cfg["trade"]["match"]["instant"] = False
+        eng = self._engine(live=93.0)
+        eng.account = self._hold(cost=100.0)
+        eng._risk_exits({"m60": {}})
+
+        self.assertEqual(len(self.store.open_orders()), 1)      # 回到旧行为：挂单等待
+        self.assertIn("300750", self.store.load_account().positions)
+
+
 class PrecloseStopTests(unittest.TestCase):
-    """收盘前止损以「当日买入价」为基准，只清历史持仓（T+1 冻结的暂不处理）。"""
+    """R1：收盘前 30 分钟持仓亏损 ≥4% 产生卖出点（基准为持仓成本）。
+
+    2026-12-06 用户追加：R1 覆盖所有股票（含 A 股），基准为持仓摊薄成本价，
+    不再要求当日买入。A 股 T+1 冻结部分不可卖，通知说明。
+    """
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -586,56 +692,269 @@ class PrecloseStopTests(unittest.TestCase):
         self.cfg = {"trade": {"enabled": True, "symbols": [],
                               "order": {"limit_pct": 0.002},
                               "risk": {"stop_loss_pct": 6.0, "preclose_stop_pct": 4.0,
-                                       "preclose_cn": ["14:50", "15:00"]}}}
+                                       "preclose_minutes": 30, "preclose_hk_only": False,
+                                       "preclose_hk": ["15:30", "16:00"]}}}
 
     def tearDown(self):
         self._tmp.cleanup()
 
-    def _setup(self, live: float):
+    def _setup(self, live: float, symbol: str = "hk00700", cost: float = 100.0):
         import datetime as _dt
         today = _dt.datetime.now().strftime("%Y-%m-%d")
-        # 今日买入 100 股 @100（含费忽略）
-        self.store.append(Order(order_id="b1", symbol="300750", side=Side.BUY,
-                                qty=100, limit_price=100.0,
-                                created_at=f"{today} 10:30:00", bar_time=f"{today} 10:30",
-                                period="m60", signal_price=100.0,
-                                status=OrderStatus.FILLED, filled_qty=100,
-                                filled_price=100.0, filled_at=f"{today} 10:31:00", fee=0.0))
-        # 持仓：历史 100 股（可卖）+ 今日 100 股（冻结）
+        # 持仓：100 可卖 + 100 冻结（A 股当日买入，港股模拟无冻结不影响逻辑）
         acc = self.store.load_account()
-        acc.positions["300750"] = Position(symbol="300750", qty=200, available=100,
-                                           frozen=100, cost_price=95.0, last_price=live)
+        acc.positions[symbol] = Position(symbol=symbol, qty=200, available=100,
+                                         frozen=100, cost_price=cost, last_price=live)
         self.store.save_account(acc)
 
         from trade_engine import TradeEngine
         eng = TradeEngine(self.cfg, None, store=self.store)
         eng.account = self.store.load_account()
-        eng._price_cache = {"300750": live}
-        eng._is_preclose = lambda symbol: True
+        eng._price_cache = {symbol: live}
+        eng._is_preclose = lambda sym: True
         eng._after_close = lambda market="cn": False   # 收盘前窗口仍在盘中
         return eng
 
-    def test_triggers_on_drop_from_today_buy_price(self):
-        """现价 95 vs 当日买入价 100 = -5%，超过 4% 阈值 → 清 100 股历史仓。"""
+    def test_triggers_on_holding_loss_in_preclose_window(self):
+        """港股：cost=100、现价 95 = 持仓亏损 -5% → 触发，卖可卖 100 股。"""
         eng = self._setup(95.0)
         res = eng._risk_exits({"m60": {}})
         self.assertEqual(len(res), 1)
-        self.assertEqual(res[0]["qty"], 100)          # 只卖可卖部分
-        self.assertIn("当日买入价", res[0]["reason"])
+        self.assertEqual(res[0]["source"], "preclose")
+        self.assertEqual(res[0]["qty"], 100)
+        self.assertIn("收盘前持仓亏损", res[0]["reason"])
         self.assertIn("T+1", res[0]["reason"])
 
-    def test_no_trigger_when_drop_below_threshold(self):
-        """现价 97 vs 100 = -3%，不触发（虽然相对摊薄成本 95 是赚的）。"""
+    def test_no_trigger_when_holding_in_profit(self):
+        """持仓盈利 -3%（未达 4% 阈值）不触发。"""
         eng = self._setup(97.0)
         self.assertEqual(eng._risk_exits({"m60": {}}), [])
 
+    def test_a_share_preclose_also_triggers(self):
+        """A 股：收盘前持仓亏损 ≥4% 同样触发（2026-12-06 新规则）。"""
+        eng = self._setup(95.0, symbol="300750")
+        res = eng._risk_exits({"m60": {}})
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0]["source"], "preclose")
+
+    def test_a_share_notification_sent(self):
+        """A 股触发后应向企微推送一条风控卖点通知。"""
+        from unittest.mock import patch
+        eng = self._setup(95.0, symbol="300750")
+        with patch.object(eng.notifier, "send_risk_exit", return_value=True) as mock_n:
+            eng._risk_exits({"m60": {}})
+            mock_n.assert_called_once()
+            args, _ = mock_n.call_args
+            # 位置参数: (symbol, name, reason, source, qty, price, limit)
+            self.assertEqual(args[3], "preclose")
+
     def test_skipped_when_all_frozen(self):
-        """全是当日买入 → available=0 → 卖单被 T+1 挡下，不下单。"""
+        """available=0 → 任何退出规则都不下单。"""
         eng = self._setup(95.0)
         acc = self.store.load_account()
-        acc.positions["300750"].available = 0
-        acc.positions["300750"].frozen = 200
+        acc.positions["hk00700"].available = 0
+        acc.positions["hk00700"].frozen = 200
         self.store.save_account(acc)
         eng.account = self.store.load_account()
         eng._risk_exits({"m60": {}})
         self.assertEqual(len(self.store.open_orders()), 0)
+
+
+class ReplayFillPriceTests(unittest.TestCase):
+    """成交判定（2026-12-09 起统一到 fill_rules.py，实盘/重放共用）。
+
+    judge_fill 内置「当日收盘边界」，跨日 K 线一律排除（防后视偏差）。
+    返回 (status, price)：
+      close ≤ limit              → FILLED，成交价 = close（确认时刻市价）
+      close > limit 且当日 low ≤ limit → FILLED，成交价 = limit（后续触及）
+      否则 → CANCELLED（买）/ PENDING（卖）
+    """
+
+    TRADER = {"trade": {"order": {"limit_pct": 0.002, "max_slip_pct": 0.01,
+                                  "chase_prev_close_pct": 3.0}}}
+
+    def _limit(self, price, prev=700.99):
+        from fill_rules import buy_limit
+        return buy_limit(price, price, prev, self.TRADER)
+
+    def test_confirm_close_below_limit_fills_at_close(self):
+        """确认时刻 close ≤ limit → FILLED，成交价 = close（无时间倒挂）。"""
+        from fill_rules import judge_fill
+        limit = self._limit(756.02)          # limit=722.02
+        status, px = judge_fill("BUY", 700.0, limit, [], "2026-12-08", "cn")
+        self.assertEqual(status, "FILLED")
+        self.assertAlmostEqual(px, 700.0, places=2)
+
+    def test_confirm_above_but_later_dips_to_limit(self):
+        """close > limit 但当日后续回落到 limit → FILLED，成交价 = limit。"""
+        from fill_rules import judge_fill
+        limit = self._limit(100.0, prev=99.0)
+        bars = [{"time": "2026-12-08 14:00:00", "low": limit, "high": 105.0}]
+        status, px = judge_fill("BUY", 105.0, limit, bars, "2026-12-08", "cn")
+        self.assertEqual(status, "FILLED")
+        self.assertAlmostEqual(px, limit, places=2)
+
+    def test_confirm_above_never_dips_cancels(self):
+        """close > limit 且当日最低价 > limit → CANCELLED（收盘撤单）。
+
+        688836 真实案例：11:30 确认价 756.02 > 限价 722.02，
+        当日最低 730.0 > 722.02 → 收盘撤单；次日 706 不得参与判定。
+        """
+        from fill_rules import judge_fill
+        limit = self._limit(756.02)          # limit=722.02
+        bars = [
+            {"time": "2026-12-08 14:00:00", "low": 730.0, "high": 760.0},
+            {"time": "2026-12-08 15:00:00", "low": 735.0, "high": 744.63},
+            {"time": "2026-12-09 10:30:00", "low": 706.22, "high": 720.0},  # 跨日排除
+        ]
+        status, px = judge_fill("BUY", 756.02, limit, bars, "2026-12-08", "cn")
+        self.assertEqual(status, "CANCELLED")
+        self.assertIsNone(px)
+
+    def test_no_after_bars_and_above_limit_cancels(self):
+        """close > limit 且无后续 K 线 → CANCELLED（保守）。"""
+        from fill_rules import judge_fill
+        limit = self._limit(100.0, prev=99.0)
+        status, px = judge_fill("BUY", 105.0, limit, [], "2026-12-08", "cn")
+        self.assertEqual(status, "CANCELLED")
+        self.assertIsNone(px)
+
+
+class ReplayBuyCapTests(unittest.TestCase):
+    """三重封顶（统一到 fill_rules.buy_limit，实盘/重放共用）。
+
+    挂单价 = min(实时价×1.002, 买点价×1.01, 昨收×1.03)
+    昨收缺失（<=0）时仅用前两项，避免 0 压顶。
+    """
+
+    TRADER = {"trade": {"order": {"limit_pct": 0.002, "max_slip_pct": 0.01,
+                                  "chase_prev_close_pct": 3.0}}}
+
+    def test_prev_close_capped(self):
+        """昨收×1.03 是最低项 → 封顶生效（688836 真实案例：756.02→722.02）。"""
+        from fill_rules import buy_limit
+        prev, price = 700.99, 756.02
+        limit = buy_limit(price, price, prev, self.TRADER)
+        self.assertAlmostEqual(limit, 722.02, places=2)
+
+    def test_prev_close_missing_uses_first_two(self):
+        """昨收缺失（0）→ 只用前两项，不出现 0 压顶。"""
+        from fill_rules import buy_limit
+        limit = buy_limit(756.02, 756.02, 0.0, self.TRADER)
+        self.assertAlmostEqual(limit, min(756.02 * 1.002, 756.02 * 1.01),
+                              places=6)
+
+    def test_prev_close_high_uses_other_caps(self):
+        """昨收偏高时，其他项仍是封顶（昨收×1.03 不压低）。"""
+        from fill_rules import buy_limit
+        limit = buy_limit(100.0, 100.0, 990.0, self.TRADER)
+        self.assertAlmostEqual(limit, min(100 * 1.002, 100 * 1.01),
+                              places=6)
+
+    def test_prev_close_from_daily_cache(self):
+        """_prev_close 从 daily 缓存取最近一根 close；空缓存返回 0。"""
+        import pandas as pd
+        from tools.replay_recent import _prev_close
+
+        class FakeCache:
+            def __init__(self, data):
+                self.data = data
+            def load(self, code, period):
+                return self.data.get((code, period))
+
+        c = FakeCache({("688836", "daily"): pd.DataFrame(
+            {"close": [700.0, 700.99]})})
+        self.assertAlmostEqual(_prev_close(c, "688836"), 700.99, places=6)
+        self.assertEqual(_prev_close(FakeCache({}), "688836"), 0.0)
+
+
+class RefillCancelledSellsTests(unittest.TestCase):
+    """跨日卖单补单（2026-12-09 用户）：昨日收盘撤单的 m60 卖单 → 次日重挂。
+
+    挂单价 = 实时价×(1-limit_pct)，不受卖点价下浮 1% 限制；
+    只有仍持有可卖持仓才补；已有在挂卖单则跳过。
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.store = OrderStore(Path(self._tmp.name))
+        self.cfg = {"trade": {"enabled": True, "initial_cash": 100000,
+                              "symbols": ["300750"],
+                              "lot_size": {"default": 100},
+                              "order": {"limit_pct": 0.002, "max_slip_pct": 0.01},
+                              "match": {"instant": False}}}
+        # 持仓：300750 持有 200 股，可卖 200
+        acc = Account(initial_cash=100000.0, cash=100000.0,
+                      positions={"300750": Position(
+                          symbol="300750", qty=200, available=200, frozen=0,
+                          cost_price=200.0, last_price=208.42)})
+        self.store.save_account(acc)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _engine(self):
+        from trade_engine import TradeEngine
+        eng = TradeEngine(self.cfg, None, store=self.store)
+        # 模拟实时价，跳过行情请求
+        eng._price_cache = {"300750": 210.0}
+        return eng
+
+    def _seed_cancelled_sell(self, period="m60", created="2026-12-08 15:00:00"):
+        """在账本里埋一条昨日撤单的卖单。"""
+        o = Order(order_id="", symbol="300750", side=Side.SELL, qty=200,
+                  limit_price=205.0, created_at=created,
+                  bar_time="2026-12-08 15:00", period=period,
+                  signal_price=205.0, status=OrderStatus.CANCELLED,
+                  idem_key="300750|RISK|2026-12-08",
+                  note="收盘仍未触及限价，撤单")
+        self.store.append(o)
+
+    def test_refills_cancelled_m60_sell(self):
+        """昨日撤单的 m60 卖单 → 按实时价×(1-limit_pct) 重挂。"""
+        self._seed_cancelled_sell()
+        eng = self._engine()
+        out = eng.refill_cancelled_sells()
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["symbol"], "300750")
+        # 挂单价 = 210 × 0.998 = 209.58
+        self.assertAlmostEqual(out[0]["limit"], round(210.0 * 0.998, 2), places=2)
+        # 新单已写入账本且 SUBMITTED
+        open_sells = [o for o in self.store.open_orders() if o.side == Side.SELL]
+        self.assertEqual(len(open_sells), 1)
+        self.assertEqual(open_sells[0].qty, 200)
+
+    def test_skips_non_cancelled(self):
+        """昨日没有撤单的卖单 → 不重挂。"""
+        eng = self._engine()
+        self.assertEqual(eng.refill_cancelled_sells(), [])
+
+    def test_skips_daily_cancelled(self):
+        """日线撤单卖单不由本方法处理（走信号补单路径）→ 不重挂。"""
+        self._seed_cancelled_sell(period="daily")
+        eng = self._engine()
+        self.assertEqual(eng.refill_cancelled_sells(), [])
+
+    def test_skips_if_no_available(self):
+        """持仓全部冻结（available=0）→ 不重挂。"""
+        self._seed_cancelled_sell()
+        acc = self.store.load_account()
+        pos = acc.positions["300750"]
+        pos.available = 0
+        pos.frozen = 200
+        self.store.save_account(acc)
+        eng = self._engine()
+        self.assertEqual(eng.refill_cancelled_sells(), [])
+
+    def test_skips_if_already_open_sell(self):
+        """该标的已有在挂卖单 → 不重复补。"""
+        self._seed_cancelled_sell()
+        # 埋一条今日已挂的卖单
+        o = Order(order_id="", symbol="300750", side=Side.SELL, qty=200,
+                  limit_price=209.0, created_at="2026-12-09 09:46:00",
+                  bar_time="2026-12-09 09:46", period="m60",
+                  signal_price=209.0, status=OrderStatus.SUBMITTED,
+                  idem_key="300750|RISK|2026-12-09")
+        self.store.append(o)
+        eng = self._engine()
+        self.assertEqual(eng.refill_cancelled_sells(), [])
