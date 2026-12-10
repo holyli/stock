@@ -22,7 +22,8 @@ from domains.risk_exit.sell_rules import signal_sell_mask
 
 STANDARD_COLUMNS = ("time", "open", "close", "high", "low", "turnover", "volume")
 EXPORT_COLUMNS = ("time", "close", "ma7", "ma13", "fast", "slow", "ratio",
-                  "cross_up", "cross_down", "hold", "state", "buy", "sell")
+                  "cross_up", "cross_down", "hold", "state", "buy", "sell",
+                  "kdj_score")
 
 # akshare / 东财 / 手工 CSV 可能出现的列名，统一映射到标准列名
 COLUMN_ALIASES = {
@@ -114,6 +115,24 @@ def _close_pos(df: pd.DataFrame) -> pd.Series:
     return pos.where(pos.notna(), 1.0)
 
 
+def _apply_kdj_score_filter(out: pd.DataFrame, scores, min_score: float) -> None:
+    """买点打分门：逐根分数 >= min_score 才保留买点；原地修改，卖点不动。
+
+    scores 由编排层经 kdj_score.api.score_series 算好后传入，本模块不读配置、
+    不 import kdj_score 域，避免 signals.api → indicator → kdj_score.api → signals.api 成环。
+    min_score <= 0 表示关闭；开启但缺分数 / 长度不符直接报错，防止静默漏过滤。
+    """
+    if float(min_score) <= 0:
+        return
+    if scores is None:
+        raise ValueError("kdj_score_min > 0 时必须传入 kdj_scores（由 kdj_score.api.score_series 计算）")
+    s = pd.Series(scores).reset_index(drop=True)
+    if len(s) != len(out):
+        raise ValueError(f"kdj_scores 长度 {len(s)} 与归一化后 K 线 {len(out)} 不一致")
+    out["kdj_score"] = s.to_numpy(dtype=float)
+    out["buy"] = out["buy"] & (s >= float(min_score)).fillna(False).to_numpy(dtype=bool)
+
+
 def compute_indicators(
     df: pd.DataFrame,
     rho: float = 1.0,
@@ -129,6 +148,8 @@ def compute_indicators(
     buy_close_pos_min: float = 0.0,
     sell_turnover_rel_min: float | None = None,
     ma7_max_dev_pct: float = 0.0,
+    kdj_score_min: float = 0.0,
+    kdj_scores: pd.Series | np.ndarray | None = None,
 ) -> pd.DataFrame:
     """在归一化行情上追加比值阈值状态机各列。
 
@@ -167,6 +188,9 @@ def compute_indicators(
                  None（默认）= 沿用 turnover_rel_min（旧行为）；0 = 关闭相对门，
                  只保留绝对门。原因：跌破 MA7 的下跌根常常缩量，被相对门卡掉就
                  卖不出去（2026-12-04 11:30 中际旭创即如此，1.157 倍临界被吞）。
+    kdj_score_min: KDJ 金叉打分门（0 = 关闭）。> 0 时买点须逐根分数 >= 该值，
+                 分数由编排层用 kdj_score.api.score_series 算好后经 kdj_scores 传入；
+                 本模块不读配置、不取数，缺分数直接 ValueError。
     """
     out = normalize_columns(df)
     empty_cols = dict(ma7=pd.Series(dtype=float), ma13=pd.Series(dtype=float),
@@ -174,9 +198,11 @@ def compute_indicators(
                       ratio=pd.Series(dtype=float), above=pd.Series(dtype=bool),
                       cross_up=pd.Series(dtype=bool), cross_down=pd.Series(dtype=bool),
                       hold=pd.Series(dtype=bool), state=pd.Series(dtype=object),
-                      buy=pd.Series(dtype=bool), sell=pd.Series(dtype=bool))
+                      buy=pd.Series(dtype=bool), sell=pd.Series(dtype=bool),
+                      kdj_score=pd.Series(dtype=float))
     if out.empty:
         return out.assign(**empty_cols)
+    out["kdj_score"] = np.nan
 
     rho = float(rho)
     rho_sell = rho if rho_sell is None else float(rho_sell)
@@ -248,6 +274,7 @@ def compute_indicators(
             # 胜率 50%→56%，砍掉的 30 个买点胜率仅 40%）
             out["ma7_dev_pct"] = (out["close"] - out["ma7"]) / out["ma7"] * 100
             out["buy"] = out["buy"] & (out["ma7_dev_pct"] <= float(ma7_max_dev_pct)).fillna(False)
+        _apply_kdj_score_filter(out, kdj_scores, kdj_score_min)
         # 卖点公式集中在 sell_rules.signal_sell_mask（新增卖点规则只改那里）
         # 换手门可独立设置：默认不再要求放量（缩量跌破同样要卖）
         out["sell"] = signal_sell_mask(out, mode="ma7",
@@ -277,6 +304,7 @@ def compute_indicators(
     if float(ma7_max_dev_pct) > 0:
         out["ma7_dev_pct"] = (out["close"] - out["ma7"]) / out["ma7"] * 100
         out["buy"] = out["buy"] & (out["ma7_dev_pct"] <= float(ma7_max_dev_pct)).fillna(False)
+    _apply_kdj_score_filter(out, kdj_scores, kdj_score_min)
     return postprocess_signals(out, signal_shift, skip_buy_after_sell)
 
 

@@ -1,6 +1,6 @@
 # kdj_score · KDJ 金叉临近度打分
 
-指定时间点判断「即将金叉 / 刚过金叉」并打 −10~+10 分的独立业务域。**当前未接入买点过滤**，只提供可测的纯打分接口。
+指定时间点判断「即将金叉 / 刚过金叉」并打 −10~+10 分的独立业务域。**已接入买点过滤**：`indicator.kdj_score_min: 8`（0 = 关闭），分数 < 8 的买点剔除；由 `main.calculate` / 主链路回测工具在编排层算分后传入 `compute_indicators`。
 
 ## 业务口径
 
@@ -27,7 +27,7 @@
 | `scorer.py` | `KdjScoreConfig` / `PeriodBars` / `ScoreResult` 与纯函数 `score_at_index` / `score_series`；无 IO |
 | `api.py` | 对外接口 `score_at` / `score_series` / `load_score_config`；配置经 `common.api.load_config` |
 
-依赖方向：`kdj_score → signals.api(kdj_series, normalize_columns)`、`kdj_score → common.api(load_config)`，单向无环；signals 不反向依赖。
+依赖方向：`kdj_score → signals.api(kdj_series, normalize_columns)`、`kdj_score → common.api(load_config)`，单向无环；signals 不 import 本域，分数由编排层传入，避免 `signals.api → indicator → kdj_score.api → signals.api` 成环。
 
 ## 配置键（`config.yaml` / `config.example.yaml` 的 `kdj_score:` 段）
 
@@ -44,8 +44,9 @@ table = score_series(df, period="m60")               # 逐根明细 DataFrame
 
 ## D>36 硬门归属（2026-12-10 决策）
 
-`config.yaml indicator.kdj_d_max: 36` **保持现状**，仍在 `domains/signals/indicator.py` 的 `compute_indicators` 内，与本域无调用关系。理由：硬门是已标定的 buy 列唯一产出点，搬到本域会拆成两个域并牵动主链路 / 回测 / 测试；软分数与硬门生命周期不同，待将来用分数替换或组合硬门时再作原子改动。
+`config.yaml indicator.kdj_d_max: 36` **保持现状**，仍在 `domains/signals/indicator.py` 的 `compute_indicators` 内，与本域无调用关系；2026-12-10 接入的 `kdj_score_min: 8` 与之是 AND 关系。理由：硬门是已标定的 buy 列唯一产出点，搬到本域会拆成两个域并牵动主链路 / 回测 / 测试；软分数与硬门生命周期不同，待将来用分数替换或组合硬门时再作原子改动。
 
 ## 变更记录
 
+- 2026-12-10：接入买点过滤（`indicator.kdj_score_min: 8`）；编排层算分传入，signals 不反向依赖。缓存 164 个买点保留 116 个。
 - 2026-12-10：新增域。设计见 `.harness/memory/designs/2026-12-10-KDJ金叉临近打分域.md`（用户三项确认：开工 / 新形态优先 / D36 不动）。

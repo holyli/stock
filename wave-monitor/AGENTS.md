@@ -1,7 +1,7 @@
 # AGENTS.md — wave-monitor 开发约束入口
 
 > **唯一约束入口**。在本仓库做任何开发（含 AI 辅助）先读本文件，再按索引进入对应层。细节只写一份，不在多处复制。
-> 建立：2026-12-06 ｜ 环境：`.venv/bin/python`（Python 3.13）｜ 测试基线：`unittest` 271 例 ｜ 决策权：用户确认制
+> 建立：2026-12-06 ｜ 环境：`.venv/bin/python`（Python 3.13）｜ 测试基线：`unittest` 280 例 ｜ 决策权：用户确认制
 
 ## 0. 项目一句话
 
@@ -54,7 +54,7 @@ A 股 / 港股波段信号监控 + 本地模拟盘。60 分钟与日线**彻底�
 ```bash
 cd /Users/holyli/stock/wave-monitor
 .venv/bin/python main.py --period m60|daily [--trade-only] [--force]
-.venv/bin/python -m unittest discover -s tests -q     # 基线 271 例
+.venv/bin/python -m unittest discover -s tests -q     # 基线 280 例
 .venv/bin/python tools/backtest_filter.py --list       # 过滤器调参
 .venv/bin/python warm_cache.py --codes <codes>         # 新增标的预热缓存
 ```

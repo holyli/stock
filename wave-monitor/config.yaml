@@ -52,6 +52,9 @@ indicator:
                                 # 2026-12-04 回测：D≥36 的买点后 5 根 −1.98%、胜率 34%，
                                 # 保留组 +1.94%、55%；全部买点 189 → 118（砍 38%）
                                 # 压制震荡区卖完立刻回买的横跳：信号 66→62、精度 56.1→56.5
+  kdj_score_min: 8              # KDJ 金叉打分门：分数 < 8 的买点全部剔除；0 = 关闭
+                                # 2026-12-10 缓存实测：164 个买点保留 116（m60 36/60、daily 80/104）
+                                # 分数由 domains/kdj_score 提供，周期门槛按 m60/daily 分档
   buy_close_pos_min: 0.6        # 买点要求收盘价位于当根振幅上部（0~1）；0 = 关闭
                                 # 2026-12-04 中际旭创假突破：10:30 开 494、冲高 501.35、
                                 # 收 491.66，收盘仅在振幅下 9% 却出了买点。0.6 = 收盘须
@@ -69,7 +72,7 @@ indicator:
     turnover_threshold_60m: 0.1   # 60 分钟 cross 模式标定值（关闭二买后需降低阈值才能保留买点）
     turnover_threshold_daily: 0.5 # 日线随 rho 一起标定；1.5%~2% 会漏掉多数买点
 
-# KDJ 金叉临近度打分（domains/kdj_score/，当前未接入买点过滤）
+# KDJ 金叉临近度打分（domains/kdj_score/；买点门阈值在 indicator.kdj_score_min）
 kdj_score:
   n: 9                  # KDJ 参数，须与 signals 的 kdj_series 一致
   m1: 3

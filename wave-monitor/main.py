@@ -16,6 +16,7 @@ import sys
 
 from domains.data_feed.api import MarketFetcher
 from domains.signals.api import compute_indicators, latest_signal
+from domains.kdj_score.api import load_score_config, score_series
 from domains.notify.api import Notifier
 from domains.common.api import ScanLock
 from domains.common.api import StateStore
@@ -58,6 +59,10 @@ def hold_threshold(cfg: dict, period: str) -> float:
 def calculate(df, cfg: dict, period: str, code: str | None = None):
     ind_cfg = cfg.get("indicator", {}) or {}
     rule = ind_cfg.get("hold_rule", {}) or {}
+    # KDJ 打分门在编排层算分：signals 保持纯函数，周期由本层保证隔离
+    score_min = float(ind_cfg.get("kdj_score_min", 0.0) or 0.0)
+    scores = (score_series(df, period=period, cfg=load_score_config())["score"]
+              if score_min > 0 else None)
     return compute_indicators(
         df,
         rho=rho_for(cfg, period),
@@ -73,6 +78,8 @@ def calculate(df, cfg: dict, period: str, code: str | None = None):
         buy_close_pos_min=float(ind_cfg.get("buy_close_pos_min", 0.0) or 0.0),
         sell_turnover_rel_min=float(ind_cfg.get("sell_turnover_rel_min", 0.0) or 0.0),
         ma7_max_dev_pct=float(ind_cfg.get("ma7_max_dev_pct", 0.0) or 0.0),
+        kdj_score_min=score_min,
+        kdj_scores=scores,
     )
 
 

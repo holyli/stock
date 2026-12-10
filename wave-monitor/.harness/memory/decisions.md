@@ -105,3 +105,11 @@
 - **理由**：硬门是已标定的 buy 列唯一产出点（D≥36 买点胜率 34% vs 保留组 55%），搬到新域会拆成两个域并牵动主链路 / 回测 / `backtest_filter` / 测试 / config 键 / README；软分数与硬门生命周期不同，收益不足以抵风险。将来若用分数替换或组合硬门，再作原子改动一起做。
 - **否决**：① 本轮把硬门搬进新域（范围外、风险大）；② 在 signals 里直接调打分（会让 signals 反向依赖新域，且当前分数未标定，不能影响实盘信号）；③ 按旧死叉一律给负分（用户确认选「新形态优先」）。
 - **验收**：新增 20 例，全量 271 tests OK（基线 251）；60 个实盘缓存逐根打分，分数 ∈[−10,10]、七种 state 全部出现；无外部 import 引用；`py_compile` 通过；config.example diff 仅新增段。
+
+### A-016 KDJ 打分门接入买点过滤（2026-12-10）
+- **背景**：A-015 建好 `kdj_score` 域但未接线；用户要求「买点过滤逻辑新增 kdj 金叉打分过滤，打分 8 分以下的都过滤掉」。
+- **决定**：`indicator.kdj_score_min: 8`（0=关闭），`buy &= score >= 8`；分数由 `main.calculate` / `backtest.py` / `backtest_filter.py` 先经 `kdj_score.api.score_series(df, period=...)` 算好，再作为 `kdj_scores` 传给 `compute_indicators`。`kdj_d_max: 36` 保持不动，两门 AND；卖点不碰。开启但缺分数或长度不符 → ValueError，`kdj_score` 列写入输出（关闭时 NaN）供回测审计。
+- **理由**：用户在四项确认中全选推荐——编排层算分（signals 保持纯函数、依赖方向 `kdj_score → signals` 无环）、主链路两份回测同步、阈值放 `indicator` 段。若在 signals 内延迟 import kdj_score 会形成 `signals.api → indicator → kdj_score.api → signals.api` 环，且纯函数要读配置。
+- **否决**：① 在 `compute_indicators` 内部直接算分（IO + 反向依赖）；② 搬走 D>36 硬门（A-015 已否决，本次仍不动）；③ 同步全部历史 tools（`wave_ma7_eval`/`calibrate`/`compare_chart` 保持旧口径，默认门关闭）。
+- **影响**：缓存实测买点 164 → 116（m60 60→36、daily 104→80，砍 29.3%）；保留买点几乎全是 `just_golden`（115/116），阈值 8 实际等价于「金叉后 m60≤2 根 / daily≤1 根，或即将金叉且 |K−D|≲1.9」。`signal_shift=-1` 复盘时过滤仍在平移前，与 D36 同相位。
+- **验收**：新增 9 例，全量 280 tests OK（基线 271）；门关与改前实现 60 个缓存逐位 0 差异；门开剔除的 48 个分数全部 < 8；`py_compile` / import / `backtest_filter --list` 与实跑冒烟通过；config 非注释行 diff 仅新增 `kdj_score_min: 8`。

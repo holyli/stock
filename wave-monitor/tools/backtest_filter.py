@@ -38,6 +38,7 @@ import pandas as pd  # noqa: E402
 import yaml  # noqa: E402
 
 from domains.signals.api import   compute_indicators, kdj_series  # noqa: E402
+from domains.kdj_score.api import load_score_config, score_series  # noqa: E402
 from domains.data_feed.api import   KlineCache  # noqa: E402
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -103,7 +104,11 @@ def load_samples(periods: list[str], base_cfg: dict, fwd: int,
         df = cache.load(code, period)
         if df is None or len(df) < 40:
             continue
-        out = compute_indicators(df, **kw)
+        score_min = (float(base_cfg.get("kdj_score_min", 0.0) or 0.0)
+                     if use_base_filter else 0.0)
+        scores = (score_series(df, period=period, cfg=load_score_config())["score"]
+                  if score_min > 0 else None)
+        out = compute_indicators(df, **kw, kdj_score_min=score_min, kdj_scores=scores)
         c = df["close"].values
         n = len(df)
         idx = np.where(out["buy"].fillna(False).values)[0]
@@ -190,7 +195,8 @@ def main() -> int:
 
     base_desc = ("原始买点（不过滤）" if args.no_base_filter else
                  f"kdj_d_max={ind.get('kdj_d_max', 0)} "
-                 f"ma7_max_dev_pct={ind.get('ma7_max_dev_pct', 0)}")
+                 f"ma7_max_dev_pct={ind.get('ma7_max_dev_pct', 0)} "
+                 f"kdj_score_min={ind.get('kdj_score_min', 0)}")
 
     samples, n_files = load_samples(periods, ind, args.fwd, not args.no_base_filter)
     if samples.empty:

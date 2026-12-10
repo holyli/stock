@@ -31,7 +31,7 @@
 | `main.py` | 入口与编排，CLI `--period/--trade-only/--force/--backtest` | `calculate()` 签名含 `code=None`，改动需同步 mock |
 | `domains/data_feed/` | ① 获取数据：`fetcher.py`、`kline_cache.py`、`warm_cache.py` | `api.py` 导出 `MarketFetcher`/`KlineCache` |
 | `domains/signals/` | ②③ 买卖点生成 + 买点过滤：`indicator.py` | `api.py` 导出 `compute_indicators`/`latest_signal` |
-| `domains/kdj_score/` | KDJ 金叉临近度打分（−10~+10，纯函数、只回溯；**尚未接入 buy 列**） | `api.py` 导出 `score_at`/`score_series`/`load_score_config` |
+| `domains/kdj_score/` | KDJ 金叉临近度打分（−10~+10，纯函数、只回溯；已接入买点过滤，分数由编排层传入） | `api.py` 导出 `score_at`/`score_series`/`load_score_config` |
 | `domains/risk_exit/` | ④ 风控卖点：`sell_rules.py`（判定）、`risk_engine.py`（执行） | `api.py` 导出 `evaluate_risk`/`signal_sell_mask` |
 | `domains/order_exec/` | ⑤ 下单：`trade_engine.py`、`order_store.py`、`pending_signals.py` | `api.py` 导出 `TradeEngine`/`OrderStore`/`buy_qty` |
 | `domains/matching/` | ⑥ 撮合交易：`fill_rules.py`、`matcher.py`、`broker/` | `api.py` 导出 `PaperBroker`/`judge_fill`/`run_matcher` |
@@ -40,7 +40,7 @@
 | `domains/notify/` | 支撑·推送：`notifier.py` | `api.py` 导出 `Notifier` |
 | `domains/common/` | 支撑·共享：`utils.py`、`state_store.py`、`scan_lock.py`、`paper_report.py` | `api.py` 导出 `load_config`/`StateStore`/`ScanLock` |
 | `tools/` | 离线评测与运维：`replay_recent.py`、`backtest_filter.py`、`backtest.py` 等 | 只读工具不得写账本 |
-| `tests/` | `unittest`，当前 **271 例** | 基线随重构更新 |
+| `tests/` | `unittest`，当前 **280 例** | 基线随重构更新 |
 | `config.yaml` / `config.example.yaml` | 生效配置 / 模板 | 分类名单是回测产物 |
 | `data/` `logs/` `output/` | 运行时产物 | `.gitignore` 已排除 |
 

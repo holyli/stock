@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from domains.data_feed.api import  MarketFetcher
 from domains.signals.api import  EXPORT_COLUMNS, compute_indicators
+from domains.kdj_score.api import load_score_config, score_series
 from domains.common.api import  PROJECT_DIR, validate_last_bar
 
 
@@ -45,6 +46,9 @@ def run_backtest(cfg: dict, args, logger: logging.Logger) -> int:
     threshold_key = "turnover_threshold_60m" if period == "m60" else "turnover_threshold_daily"
     mode = str((ind_cfg.get("signal_mode_by_period", {}) or {}).get(
         period, ind_cfg.get("signal_mode", "state")))
+    score_min = float(ind_cfg.get("kdj_score_min", 0.0) or 0.0)
+    scores = (score_series(data, period=period, cfg=load_score_config())["score"]
+              if score_min > 0 else None)
     result = compute_indicators(
         data,
         rho=rho,
@@ -60,6 +64,8 @@ def run_backtest(cfg: dict, args, logger: logging.Logger) -> int:
         kdj_d_max=float(ind_cfg.get("kdj_d_max", 0.0) or 0.0),
         buy_close_pos_min=float(ind_cfg.get("buy_close_pos_min", 0.0) or 0.0),
         sell_turnover_rel_min=float(ind_cfg.get("sell_turnover_rel_min", 0.0) or 0.0),
+        kdj_score_min=score_min,
+        kdj_scores=scores,
     )
 
     out_path = Path(args.output) if args.output else (
