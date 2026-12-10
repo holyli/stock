@@ -15,9 +15,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from broker import Fill, Order, OrderStatus, Position, Side  # noqa: E402
-from broker.paper import PaperBroker  # noqa: E402
-from order_store import OrderStore  # noqa: E402
+from domains.matching.api import   Fill, Order, OrderStatus, Position, Side  # noqa: E402
+from domains.matching.broker.paper import PaperBroker  # noqa: E402
+from domains.order_exec.api import   OrderStore  # noqa: E402
 
 
 TODAY = date.today()
@@ -42,7 +42,7 @@ class ExitRulesIntegrationTests(unittest.TestCase):
                                        "time_exit_days": 5,
                                        "time_exit_min_profit_pct": 3.0,
                                        "trail_drawdown_pct": 8.0}}}
-        self._open = patch("trade_engine.market_open_on",
+        self._open = patch("domains.order_exec.trade_engine.market_open_on",
                            side_effect=lambda d, m="cn": d.weekday() < 5)
         self._open.start()
 
@@ -51,7 +51,7 @@ class ExitRulesIntegrationTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _engine(self, live=100.0, symbol="300750"):
-        from trade_engine import TradeEngine
+        from domains.order_exec.api import   TradeEngine
         eng = TradeEngine(self.cfg, None, store=self.store)
         eng._price_cache = {symbol: live}
         eng._after_close = lambda market="cn": False

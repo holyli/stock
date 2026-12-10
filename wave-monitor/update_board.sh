@@ -43,7 +43,8 @@ PY="$PROJ/.venv/bin/python"
 if [ ! -x "$PY" ]; then
   PY="python3"
 fi
-if ! "$PY" -c "import sys; sys.path.insert(0, '$PROJ'); import scan_log; print(scan_log.render_board())"; then
+# 2026-12-09 业务域重构：scan_log 已收进 domains/dashboard，路径须同步。
+if ! "$PY" -c "import sys; sys.path.insert(0, '$PROJ'); from domains.dashboard import scan_log; print(scan_log.render_board())"; then
   echo "[$(stamp)] ERROR: 本地看板渲染失败" >&2
   exit 1
 fi

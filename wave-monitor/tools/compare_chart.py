@@ -22,9 +22,9 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from fetcher import MarketFetcher  # noqa: E402
-from indicator import compute_indicators  # noqa: E402
-from utils import load_config, setup_logging  # noqa: E402
+from domains.data_feed.api import   MarketFetcher  # noqa: E402
+from domains.signals.api import   compute_indicators  # noqa: E402
+from domains.common.api import   load_config, setup_logging  # noqa: E402
 
 RED = "#e8352b"      # 涨
 GREEN = "#12a05a"    # 跌

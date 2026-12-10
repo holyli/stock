@@ -71,7 +71,7 @@ class PeriodIsolationTests(unittest.TestCase):
 class NotifierConfirmTests(unittest.TestCase):
     def test_no_daily_confirm_line_without_tag(self):
         """没有日线确认标签时，消息里不应出现「日线：未取到」这类占位行。"""
-        from notifier import format_signal
+        from domains.notify.api import   format_signal
 
         text = format_signal({
             "signal": "BUY", "period": "m60", "name": "中国平安", "symbol": "601318",
@@ -82,7 +82,7 @@ class NotifierConfirmTests(unittest.TestCase):
         self.assertNotIn("日线", text)
 
     def test_daily_confirm_kept_when_provided(self):
-        from notifier import format_signal
+        from domains.notify.api import   format_signal
 
         text = format_signal({
             "signal": "SELL", "period": "m60", "name": "中国平安", "symbol": "601318",

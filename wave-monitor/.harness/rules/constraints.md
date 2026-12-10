@@ -26,9 +26,11 @@
 | 6 | 旧 launchd | 4 个 plist 仍加载，卸载属系统级改动，须用户单独确认，禁止顺手清理 |
 | 7 | 周期隔离 | `merge_cross_period: false`；禁止 m60 轮次取日线或反之；评测混算两个周期须分列标注 |
 | 8 | 15% 固定止盈 | 运行时**无 15% 固定止盈**（仅 `/tmp` 离线模拟）。四条退出规则已落地，R4 是 8% 高点回撤退出、不是止盈；新增或改判定只能动 `sell_rules.evaluate_risk()`，阈值只能动 `trade.risk` |
-| 9 | 测试 | venv 无 pytest，统一 `unittest`；禁止改期望值或删用例凑绿 |
+| 9 | 测试 | venv 无 pytest，统一 `unittest`；禁止改期望值或删用例凑绿；基线 **206 例** |
 | 10 | 评测脚本 | 只读测算放 `/tmp`，不得写进项目、不得落盘账本看板；未确认前不动 config / skill |
 | 11 | git 提交 | 不得把会话累积的历史未提交改动混入本任务提交；提交前逐文件审阅 diff |
+| 12 | **跨域 import 造成循环/散乱** | 跨域优先走 `domains/<域>/api.py`；因循环依赖需用完整路径的（如 order_exec→matching/common/notify/risk_exit 实现），必须保持依赖方向无环。编排层（main.py）/tools/tests 一律走 api。见 `rules/architecture.md` 三·补 |
+| 13 | **域 README 未同步** | 改域逻辑必须同步该域 `domains/<域>/README.md` 的变更记录；提交前检查项，缺失即拒绝提交 |
 
 ## 三、违规处置
 

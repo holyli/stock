@@ -4,6 +4,7 @@
 
 ## 通用步骤（所有领域共用）
 
+0. **新代码进域**：新增/改动一律落在对应 `domains/<域>/`；跨域调用只 import 对方 `api.py`，禁止 import 域内实现文件（见 `rules/architecture.md` 三·补）。
 1. 重读设计文档的「改动点 / 风险 / 验收标准」，把每个 `<文件:位置>` 变成待办项。
 2. 备份将改文件到 `/tmp/<主题>_backup_<日期>/`；确认工作区历史未提交改动不属于本任务，绝不顺手提交。
 3. 按领域章节顺序编码，**每改完一个文件立即记录行为是否变化**。
@@ -14,7 +15,7 @@
 
 ---
 
-## 领域 1 · 信号与指标（`indicator.py`、`sell_rules.py`）
+## 领域 1 · 信号与指标（`domains/signals/indicator.py`、`domains/risk_exit/sell_rules.py`）
 
 **改动前核对**：当前 `signal_mode_by_period` 两周期都是 `ma7`；`ma7` 模式下 rho/ratio/ma13 是展示用死参数；卖点判定唯一入口是 `sell_rules.signal_sell_mask()`。
 
@@ -32,9 +33,9 @@
 
 ---
 
-## 领域 2 · 撮合与风控（`trade_engine.py`、`broker/paper.py`、`order_store.py`）
+## 领域 2 · 撮合与风控（`domains/order_exec/trade_engine.py`、`domains/matching/`、`domains/risk_exit/`）
 
-**改动前核对**：`_risk_exits()` 只做执行，判定在 `sell_rules.evaluate_risk()`；幂等键 `symbol|RISK|date`；`pos.available` 受 T+1 限制。
+**改动前核对**：`_risk_exits()` 只做执行，判定在 `sell_rules.evaluate_risk()`；幂等键 `symbol|RISK|date`；`pos.available` 受 T+1 限制。撮合逻辑在 `matching/matcher.py`（模块级函数，参数 `eng`，内部经 `eng.xxx` 访问引擎——这样测试对 `eng._after_close` 等实例属性的打桩仍命中）；风控执行在 `risk_exit/risk_engine.py`（同样 `eng` 参数）。实盘与重放共用 `matching`/`order_exec.buy_qty`。
 
 **编写步骤**
 1. 判定类改动 → 在 `evaluate_risk()` 追加 `elif` 分支，返回 `SellDecision(reason=...)`；执行类改动 → 只动 `_risk_exits()` 的取价 / 幂等 / 撤单重挂 / 提交段。
@@ -50,7 +51,7 @@
 
 ---
 
-## 领域 3 · 行情数据与缓存（`fetcher.py`、`kline_cache.py`、`warm_cache.py`）
+## 领域 3 · 行情数据与缓存（`domains/data_feed/fetcher.py`、`kline_cache.py`、`warm_cache.py`）
 
 **改动前核对**：westock 有限频；长区间静默截断；批量最多 10 码且 A 股港股不可混批；balance 列集合随年份变。
 
@@ -68,7 +69,7 @@
 
 ---
 
-## 领域 4 · 扫描编排与推送（`main.py`、`notifier.py`、`scan_log.py`、`state_store.py`、`utils.py`）
+## 领域 4 · 扫描编排与推送（`main.py`、`domains/notify/`、`domains/dashboard/`、`domains/common/`）
 
 **改动前核对**：编排顺序 取数 → 闭合校验 → `calculate(df, cfg, period, code=code)` → `latest_signal` → 去重/推送 → `on_signal` → `on_scan_end`；两周期严格隔离。
 
@@ -85,7 +86,7 @@
 
 ---
 
-## 领域 5 · 离线回测与评测（`backtest.py`、`tools/*.py`）
+## 领域 5 · 离线回测与评测（`tools/backtest.py`、`tools/*.py`）
 
 **改动前核对**：只读工具不得写账本看板；口径是 `fwd=5` 信号质量胜率。
 

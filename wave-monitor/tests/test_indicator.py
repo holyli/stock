@@ -11,8 +11,8 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from indicator import compute_indicators, latest_signal, normalize_columns  # noqa: E402
-from utils import validate_last_bar  # noqa: E402
+from domains.signals.api import   compute_indicators, latest_signal, normalize_columns  # noqa: E402
+from domains.common.api import   validate_last_bar  # noqa: E402
 
 
 def make_df() -> pd.DataFrame:
@@ -231,7 +231,7 @@ class ClosureTests(unittest.TestCase):
 
     def test_signal_shift_drops_out_of_range(self):
         """第 0 根的信号前移一根后越界，必须丢弃而不是回卷到末根。"""
-        from indicator import postprocess_signals
+        from domains.signals.indicator import postprocess_signals
         out = pd.DataFrame({"buy": [True, False, False],
                             "sell": [False, False, True]})
         res = postprocess_signals(out.copy(), shift=-1)
@@ -241,7 +241,7 @@ class ClosureTests(unittest.TestCase):
     def test_skip_buy_after_sell_removes_rebuy(self):
         """前一根是卖点的买点要被丢弃；前一根不是卖点的买点保留。"""
         import numpy as np
-        from indicator import postprocess_signals
+        from domains.signals.indicator import postprocess_signals
         out = pd.DataFrame({"buy": [False, False, True, False, True],
                             "sell": [False, True, False, False, False]})
         res = postprocess_signals(out.copy(), shift=0, skip_buy_after_sell=True)
@@ -253,7 +253,7 @@ class ClosureTests(unittest.TestCase):
     def test_skip_buy_after_sell_runs_after_shift(self):
         """判断用的是平移后的位置：原始 buy[i] 与 sell[i-1]，平移后 buy 在 i-1、
         sell 在 i-2，仍相邻，应被丢弃。"""
-        from indicator import postprocess_signals
+        from domains.signals.indicator import postprocess_signals
         out = pd.DataFrame({"buy": [False, False, False, True],
                             "sell": [False, False, True, False]})
         res = postprocess_signals(out.copy(), shift=-1, skip_buy_after_sell=True)
@@ -262,7 +262,7 @@ class ClosureTests(unittest.TestCase):
 
     def test_sell_without_shift_keeps_buy(self):
         """只有卖点、没有卖点压制时，买点不该被削掉。"""
-        from indicator import postprocess_signals
+        from domains.signals.indicator import postprocess_signals
         out = pd.DataFrame({"buy": [False, True, False], "sell": [False, False, True]})
         res = postprocess_signals(out.copy(), shift=0, skip_buy_after_sell=True)
         self.assertEqual(list(res["buy"]), [False, True, False])
@@ -293,7 +293,7 @@ class KdjFilterTests(unittest.TestCase):
 
     def test_kdj_identity(self):
         """J = 3K − 2D，且 J>K 与 K>D 等价。"""
-        from indicator import kdj_series
+        from domains.signals.api import   kdj_series
         df = self._frame([10, 10.5, 11, 10.8, 11.2, 11.5, 11.1, 11.6,
                           11.9, 11.4, 11.7, 12.0, 11.8, 12.2, 12.5])
         k, d, j = kdj_series(df)
@@ -302,7 +302,7 @@ class KdjFilterTests(unittest.TestCase):
 
     def test_filter_blocks_high_d(self):
         """kdj_d_max 越小，买点越少；设 0 表示不过滤。"""
-        from indicator import compute_indicators
+        from domains.signals.api import   compute_indicators
         closes = ([10] * 10 + [10 + i * 0.15 for i in range(1, 25)]
                   + [13.6] * 6 + [13.0, 13.4, 13.9, 14.3, 14.0, 14.5])
         df = self._frame(closes)
@@ -313,7 +313,7 @@ class KdjFilterTests(unittest.TestCase):
         self.assertGreaterEqual(int(loose["buy"].sum()), int(strict["buy"].sum()))
 
     def test_filter_columns_present(self):
-        from indicator import compute_indicators
+        from domains.signals.api import   compute_indicators
         df = self._frame([10 + (i % 5) * 0.2 for i in range(40)])
         out = compute_indicators(df, signal_mode="ma7", kdj_d_max=36)
         self.assertIn("kdj_d", out.columns)
@@ -346,7 +346,7 @@ class CandleQualityTests(unittest.TestCase):
 
     def test_bearish_bar_not_bought(self):
         """收盘站上 MA7，但收阴 → 不出买点（require_bullish 生效）。"""
-        from indicator import compute_indicators
+        from domains.signals.api import   compute_indicators
         df = self._frame(last_open=9.7, last_close=9.6, last_high=9.8, last_low=9.5)
         out = compute_indicators(df, signal_mode="ma7", turnover_threshold=0.1)
         self.assertTrue(bool(out.iloc[-1]["cross_up"]))
@@ -358,7 +358,7 @@ class CandleQualityTests(unittest.TestCase):
 
     def test_buy_requires_close_near_high(self):
         """收阳但收在振幅下沿（冲高回落）→ 仍不出买点。"""
-        from indicator import compute_indicators
+        from domains.signals.api import   compute_indicators
         # 开 9.55、收 9.58、高 9.9、低 9.55：收盘位置仅 9%
         df = self._frame(last_open=9.55, last_close=9.58, last_high=9.9, last_low=9.55)
         out = compute_indicators(df, signal_mode="ma7", turnover_threshold=0.1,
@@ -368,7 +368,7 @@ class CandleQualityTests(unittest.TestCase):
 
     def test_healthy_bar_still_bought(self):
         """收阳且收在振幅上部 → 正常出买点。"""
-        from indicator import compute_indicators
+        from domains.signals.api import   compute_indicators
         df = self._frame(last_open=9.4, last_close=9.6, last_high=9.65, last_low=9.35)
         out = compute_indicators(df, signal_mode="ma7", turnover_threshold=0.1,
                                  buy_close_pos_min=0.6)
@@ -376,7 +376,7 @@ class CandleQualityTests(unittest.TestCase):
 
     def test_sell_not_gated_by_relative_turnover(self):
         """缩量跌破 MA7 也要出卖点：相对换手门对卖点默认关闭。"""
-        from indicator import compute_indicators
+        from domains.signals.api import   compute_indicators
         closes = [10.0] * 13 + [20.0] * 14 + [10.0] * 5
         import pandas as pd
         df = pd.DataFrame({

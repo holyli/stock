@@ -1,11 +1,12 @@
 # AGENTS.md — wave-monitor 开发约束入口
 
 > **唯一约束入口**。在本仓库做任何开发（含 AI 辅助）先读本文件，再按索引进入对应层。细节只写一份，不在多处复制。
-> 建立：2026-12-06 ｜ 环境：`.venv/bin/python`（Python 3.13）｜ 测试基线：`unittest` 172 例 ｜ 决策权：用户确认制
+> 建立：2026-12-06 ｜ 环境：`.venv/bin/python`（Python 3.13）｜ 测试基线：`unittest` 206 例 ｜ 决策权：用户确认制
 
 ## 0. 项目一句话
 
 A 股 / 港股波段信号监控 + 本地模拟盘。60 分钟与日线**彻底分离**，命中买卖点推企微并可选驱动模拟撮合；不接券商。
+**代码按业务域组织**在 `domains/<域>/`（data_feed/signals/risk_exit/order_exec/matching/backfill/dashboard/notify/common），跨域调用只走 `api.py`，根目录只留 `main.py` 编排。
 
 **铁律：改代码先出设计文档并等用户确认 → 编码 → 自动跑单测 → 自测验收 → 提交 → 记变更。任何一步不可跳过。**
 
@@ -46,13 +47,14 @@ A 股 / 港股波段信号监控 + 本地模拟盘。60 分钟与日线**彻底�
 - **周期隔离**：`merge_cross_period: false`，禁止 m60 轮次取日线或反之，禁止混算两种周期样本而不标注。
 - **15% 固定止盈未落地**：只在 `/tmp` 离线评测脚本模拟。运行时四条退出规则已落地（R2 亏损 6% / R1 港股收盘前 4% / R4 高点回撤 8% / R3 满 5 日收益<3%），判定只在 `sell_rules.evaluate_risk()`，阈值只在 `trade.risk`；R4 回撤退出不是止盈。
 - **测试框架**：venv 无 pytest，统一 `unittest`；禁止为通过测试而改期望值。
+- **业务域组织**：代码全部在 `domains/<域>/`，跨域调用只走 `api.py`，禁止 import 域内实现文件；新增代码必须进对应域。改域逻辑须同步该域 `README.md`。
 
 ## 4. 环境与常用命令
 
 ```bash
 cd /Users/holyli/stock/wave-monitor
 .venv/bin/python main.py --period m60|daily [--trade-only] [--force]
-.venv/bin/python -m unittest discover -s tests -q     # 基线 196 例
+.venv/bin/python -m unittest discover -s tests -q     # 基线 206 例
 .venv/bin/python tools/backtest_filter.py --list       # 过滤器调参
 .venv/bin/python warm_cache.py --codes <codes>         # 新增标的预热缓存
 ```

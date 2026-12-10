@@ -89,3 +89,12 @@
 - **否决**：① 进程内 sleep 5 分钟——会拖住扫描进程、长期占用 `ScanLock`，进程被杀即丢单；② 把 m60 扫描提到每分钟——每轮 30 只 K 线，撞限频且 m60 根本没新 bar；③ 无上限重挂——matcher 每分钟跑，下跌行情订单行数爆炸。
 - **代价**：成交价口径由「m1 精确时点价」变为「quote 快照价」，订单新增 `fill_source` 区分；净值曲线口径随之变化。`source: m1` 与 `match.enabled: false` 均可回退。
 - **验收**：191 tests OK（新增 `test_matcher.py` 12 例、`InstantFillTests` 2 例）；`--match-only --dry` 账本三文件 mtime 零变化；既有风控用例显式钉 `instant:false` 以继续验证挂单/重挂路径。
+
+### A-014 业务域架构：代码按域组织 + 域间走接口（2026-12-09）
+- **背景**：根目录 20+ 个 `.py` 平铺，`trade_engine.py` 1347 行同时承担下单/撮合/风控/补单/取价；`tools/replay_recent.py` 复制了下单价/撮合/账本逻辑，实盘改了重放会漂移。
+- **决定**：代码收进 `domains/<域>/`（data_feed/signals/risk_exit/order_exec/matching/backfill/dashboard/notify/common），每域一个 `api.py` 导出公共接口，跨域只 import `api.py`；`trade_engine.py` 的撮合/风控方法体以「模块级函数 + eng 参数」拆到 `matching/matcher.py`/`risk_exit/risk_engine.py`，`TradeEngine` 保留薄壳转发（保 206 单测与实例打桩）；每域一个 `README.md` 记录业务逻辑；`replay_recent.py` 改用域接口（`buy_qty`/`buy_limit`/`sell_limit`/`judge_fill`/`PaperBroker`），消除复制逻辑。
+- **理由**：解耦（改一域只动该域）、重放与实盘同步（共用接口）、根目录整洁（只留 main.py 编排）、后续新增代码按域落位。
+- **关键约束（实现发现）**：测试用 `eng._after_close = lambda...`/`patch.object(TradeEngine, "_prev_close")` 打桩 + 逐个调用 `_risk_exits` 等私有方法，因此撮合/风控方法体不能物理搬进子模块类（子模块 `self` 会看不到打桩）；改为**模块级函数 `def xxx(eng, ...)`**，函数内全部经 `eng.xxx` 访问，测试打桩仍命中。
+- **被否决**：方案 B（保留方法体 + 只做域接口抽象）——trade_engine 不真拆，未达「1347 行拆 3 份」目标。
+- **验收**：206 tests OK（基线 196 是过时记录，HEAD 实际 206）；10 组方法体逐位 0 差异（`self`↔`eng` 归一）；跨域 import 全部走 api；trade_engine 1347→845 行；`py_compile`/冒烟 import 全通过。
+

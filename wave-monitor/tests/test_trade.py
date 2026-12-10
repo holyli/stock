@@ -8,13 +8,14 @@ from __future__ import annotations
 import sys
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from broker import Account, Order, OrderStatus, Position, Side  # noqa: E402
-from broker.paper import PaperBroker  # noqa: E402
-from order_store import OrderStore  # noqa: E402
+from domains.matching.api import   Account, Order, OrderStatus, Position, Side  # noqa: E402
+from domains.matching.broker.paper import PaperBroker  # noqa: E402
+from domains.order_exec.api import   OrderStore  # noqa: E402
 
 
 def _mk_order(side: Side, qty: int, limit: float, symbol: str = "300750",
@@ -151,7 +152,7 @@ class LimitPriceTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _signal(self, side, close, live, prev_close=None):
-        from trade_engine import TradeEngine
+        from domains.order_exec.api import   TradeEngine
         eng = TradeEngine(self.cfg, None, store=self.store)
         eng._price_cache = {"300750": live}      # 跳过真实行情请求
         # 2026-12-08 三重封顶：_prev_close 默认不阻断（返回 0 → 仅用前两项）
@@ -188,7 +189,7 @@ class LimitPriceTests(unittest.TestCase):
 
     def test_falls_back_to_signal_price_when_live_missing(self):
         """实时价缺失时回退到买点价×1.002；同时 mock 昨收缺失以隔离三重封顶干扰。"""
-        from trade_engine import TradeEngine
+        from domains.order_exec.api import   TradeEngine
         from unittest.mock import patch
         eng = TradeEngine(self.cfg, None, store=self.store)
         eng._price_cache = {}                    # 行情取不到
@@ -209,7 +210,7 @@ class LimitPriceTests(unittest.TestCase):
 
     def test_max_units_zero_allows_adding(self):
         """max_units_per_symbol 配置字段保留兼容（0 或任意值）→ 仍允许加仓。"""
-        from trade_engine import TradeEngine
+        from domains.order_exec.api import   TradeEngine
         self.cfg["trade"]["order"]["max_units_per_symbol"] = 0
         acc = self.store.load_account()
         acc.positions["300750"] = Position(symbol="300750", qty=100, available=100,
@@ -269,12 +270,17 @@ class LimitPriceTests(unittest.TestCase):
         return o
 
     def _engine(self, m1: dict):
-        from trade_engine import TradeEngine
+        from domains.order_exec.api import   TradeEngine
         eng = TradeEngine(self.cfg, None, store=self.store)
         eng.order_window = None
         eng._price_cache = {}
         eng._m1_bars = lambda symbols, date: m1      # 不打真实接口
         eng._after_close = lambda market="cn": False  # 默认盘中，避免测试随运行时刻漂移
+        # 下单前检查的日期打桩（2026-12-10 用户口径）：测试订单用固定历史日期
+        # 构造（created=2026-12-03），必须让引擎的「今天/上一交易日」与之对齐，
+        # 否则 _purge_stale_or_ghost 会把它们误判为跨日僵尸单而清除。
+        eng._today_str = lambda: "2026-12-03"
+        eng._prev_trading_day_str = lambda: "2026-12-02"
         return eng
 
     @staticmethod
@@ -407,7 +413,7 @@ class VerifyBarTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _engine(self, fresh_close: float | None):
-        from trade_engine import TradeEngine
+        from domains.order_exec.api import   TradeEngine
         eng = TradeEngine(self.cfg, None, store=self.store)
         eng._fetch_verify_close = lambda *a, **k: fresh_close
         return eng
@@ -445,14 +451,14 @@ class MarketWindowTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_window_per_market(self):
-        from trade_engine import TradeEngine
+        from domains.order_exec.api import   TradeEngine
         eng = TradeEngine(self.cfg, None, store=self.store)
         self.assertEqual(eng._window_of("601899"), ("09:30", "15:00"))
         self.assertEqual(eng._window_of("hk00700"), ("09:30", "16:00"))
 
     def test_after_close_per_market(self):
         """15:45 时 A 股已收盘、港股未收盘。"""
-        from trade_engine import TradeEngine
+        from domains.order_exec.api import   TradeEngine
         eng = TradeEngine(self.cfg, None, store=self.store)
         import datetime as _dt
         # 用时段终点直接推断，不依赖真实时钟
@@ -479,7 +485,7 @@ class MinBuyAmountTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _engine(self):
-        from trade_engine import TradeEngine
+        from domains.order_exec.api import   TradeEngine
         return TradeEngine(self.cfg, None, store=self.store)
 
     def test_single_lot_when_already_large(self):
@@ -521,7 +527,7 @@ class RiskExitTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _engine(self, live=100.0):
-        from trade_engine import TradeEngine
+        from domains.order_exec.api import   TradeEngine
         eng = TradeEngine(self.cfg, None, store=self.store)
         eng._price_cache = {"300750": live}
         eng._after_close = lambda market="cn": False   # 默认盘中，风控持续检查
@@ -646,7 +652,7 @@ class InstantFillTests(unittest.TestCase):
         return self.store.load_account()
 
     def _engine(self, live):
-        from trade_engine import TradeEngine
+        from domains.order_exec.api import   TradeEngine
         eng = TradeEngine(self.cfg, None, store=self.store)
         eng._price_cache = {"300750": live}
         eng._after_close = lambda market="cn": False
@@ -707,7 +713,7 @@ class PrecloseStopTests(unittest.TestCase):
                                          frozen=100, cost_price=cost, last_price=live)
         self.store.save_account(acc)
 
-        from trade_engine import TradeEngine
+        from domains.order_exec.api import   TradeEngine
         eng = TradeEngine(self.cfg, None, store=self.store)
         eng.account = self.store.load_account()
         eng._price_cache = {symbol: live}
@@ -774,12 +780,12 @@ class ReplayFillPriceTests(unittest.TestCase):
                                   "chase_prev_close_pct": 3.0}}}
 
     def _limit(self, price, prev=700.99):
-        from fill_rules import buy_limit
+        from domains.matching.api import   buy_limit
         return buy_limit(price, price, prev, self.TRADER)
 
     def test_confirm_close_below_limit_fills_at_close(self):
         """确认时刻 close ≤ limit → FILLED，成交价 = close（无时间倒挂）。"""
-        from fill_rules import judge_fill
+        from domains.matching.api import   judge_fill
         limit = self._limit(756.02)          # limit=722.02
         status, px = judge_fill("BUY", 700.0, limit, [], "2026-12-08", "cn")
         self.assertEqual(status, "FILLED")
@@ -787,7 +793,7 @@ class ReplayFillPriceTests(unittest.TestCase):
 
     def test_confirm_above_but_later_dips_to_limit(self):
         """close > limit 但当日后续回落到 limit → FILLED，成交价 = limit。"""
-        from fill_rules import judge_fill
+        from domains.matching.api import   judge_fill
         limit = self._limit(100.0, prev=99.0)
         bars = [{"time": "2026-12-08 14:00:00", "low": limit, "high": 105.0}]
         status, px = judge_fill("BUY", 105.0, limit, bars, "2026-12-08", "cn")
@@ -800,7 +806,7 @@ class ReplayFillPriceTests(unittest.TestCase):
         688836 真实案例：11:30 确认价 756.02 > 限价 722.02，
         当日最低 730.0 > 722.02 → 收盘撤单；次日 706 不得参与判定。
         """
-        from fill_rules import judge_fill
+        from domains.matching.api import   judge_fill
         limit = self._limit(756.02)          # limit=722.02
         bars = [
             {"time": "2026-12-08 14:00:00", "low": 730.0, "high": 760.0},
@@ -813,11 +819,49 @@ class ReplayFillPriceTests(unittest.TestCase):
 
     def test_no_after_bars_and_above_limit_cancels(self):
         """close > limit 且无后续 K 线 → CANCELLED（保守）。"""
-        from fill_rules import judge_fill
+        from domains.matching.api import   judge_fill
         limit = self._limit(100.0, prev=99.0)
         status, px = judge_fill("BUY", 105.0, limit, [], "2026-12-08", "cn")
         self.assertEqual(status, "CANCELLED")
         self.assertIsNone(px)
+
+    def test_timed_immediate_fill_uses_signal_time(self):
+        """信号价已触限 → 即时成交，成交时间 = 挂单时点（signal_time）。"""
+        from domains.matching.api import   judge_fill_timed
+        limit = self._limit(700.0)
+        status, px, at = judge_fill_timed(
+            "BUY", 700.0, limit, [], "2026-12-08", "cn", "2026-12-08 10:30:00")
+        self.assertEqual(status, "FILLED")
+        self.assertAlmostEqual(px, 700.0, places=2)
+        self.assertEqual(at, "2026-12-08 10:30:00")
+
+    def test_timed_later_touch_uses_touch_bar_time(self):
+        """后续 K 线触及限价 → 成交时间 = 最先触及那根 K 线的 time（非挂单时点）。"""
+        from domains.matching.api import   judge_fill_timed
+        limit = self._limit(100.0, prev=99.0)
+        bars = [
+            {"time": "2026-12-08 14:00:00", "low": 102.0, "high": 105.0},  # 未触及
+            {"time": "2026-12-08 15:00:00", "low": limit, "high": 104.0},   # 触及
+        ]
+        status, px, at = judge_fill_timed(
+            "BUY", 105.0, limit, bars, "2026-12-08", "cn", "2026-12-08 11:30:00")
+        self.assertEqual(status, "FILLED")
+        self.assertAlmostEqual(px, limit, places=2)
+        self.assertEqual(at, "2026-12-08 15:00:00")   # 不是挂单时点 11:30
+
+    def test_timed_crossday_excluded(self):
+        """跨日 K 线不参与：次日触及不算，成交时间为空。"""
+        from domains.matching.api import   judge_fill_timed
+        limit = self._limit(756.02)          # 722.02
+        bars = [
+            {"time": "2026-12-08 15:00:00", "low": 730.0, "high": 744.63},
+            {"time": "2026-12-09 10:30:00", "low": 706.22, "high": 720.0},  # 跨日排除
+        ]
+        status, px, at = judge_fill_timed(
+            "BUY", 756.02, limit, bars, "2026-12-08", "cn", "2026-12-08 11:30:00")
+        self.assertEqual(status, "CANCELLED")
+        self.assertIsNone(px)
+        self.assertEqual(at, "")
 
 
 class ReplayBuyCapTests(unittest.TestCase):
@@ -832,21 +876,21 @@ class ReplayBuyCapTests(unittest.TestCase):
 
     def test_prev_close_capped(self):
         """昨收×1.03 是最低项 → 封顶生效（688836 真实案例：756.02→722.02）。"""
-        from fill_rules import buy_limit
+        from domains.matching.api import   buy_limit
         prev, price = 700.99, 756.02
         limit = buy_limit(price, price, prev, self.TRADER)
         self.assertAlmostEqual(limit, 722.02, places=2)
 
     def test_prev_close_missing_uses_first_two(self):
         """昨收缺失（0）→ 只用前两项，不出现 0 压顶。"""
-        from fill_rules import buy_limit
+        from domains.matching.api import   buy_limit
         limit = buy_limit(756.02, 756.02, 0.0, self.TRADER)
         self.assertAlmostEqual(limit, min(756.02 * 1.002, 756.02 * 1.01),
                               places=6)
 
     def test_prev_close_high_uses_other_caps(self):
         """昨收偏高时，其他项仍是封顶（昨收×1.03 不压低）。"""
-        from fill_rules import buy_limit
+        from domains.matching.api import   buy_limit
         limit = buy_limit(100.0, 100.0, 990.0, self.TRADER)
         self.assertAlmostEqual(limit, min(100 * 1.002, 100 * 1.01),
                               places=6)
@@ -894,19 +938,26 @@ class RefillCancelledSellsTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _engine(self):
-        from trade_engine import TradeEngine
+        from domains.order_exec.api import   TradeEngine
         eng = TradeEngine(self.cfg, None, store=self.store)
         # 模拟实时价，跳过行情请求
         eng._price_cache = {"300750": 210.0}
         return eng
 
-    def _seed_cancelled_sell(self, period="m60", created="2026-12-08 15:00:00"):
-        """在账本里埋一条昨日撤单的卖单。"""
+    def _seed_cancelled_sell(self, period="m60", created=None):
+        """在账本里埋一条昨日撤单的卖单（created 默认取上一交易日，避免日期漂移）。"""
+        from domains.common.api import prev_trading_day
+        if created is None:
+            prev = prev_trading_day(date.today(), "cn").isoformat()
+            created = f"{prev} 15:00:00"
+            bar_day = prev
+        else:
+            bar_day = created[:10]
         o = Order(order_id="", symbol="300750", side=Side.SELL, qty=200,
                   limit_price=205.0, created_at=created,
-                  bar_time="2026-12-08 15:00", period=period,
+                  bar_time=f"{bar_day} 15:00", period=period,
                   signal_price=205.0, status=OrderStatus.CANCELLED,
-                  idem_key="300750|RISK|2026-12-08",
+                  idem_key=f"300750|RISK|{bar_day}",
                   note="收盘仍未触及限价，撤单")
         self.store.append(o)
 

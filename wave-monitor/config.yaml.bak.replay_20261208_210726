@@ -131,7 +131,7 @@ indicator:
     turnover_threshold_daily: 0.5 # 日线随 rho 一起标定；1.5%~2% 会漏掉多数买点
 
 periods:
-  # 日线与 60 分钟彻底分离；定时全部由 WorkBuddy automation 驱动（不使用 launchd）：
+  # 日线与 60 分钟彻底分离；定时全部优先 WorkBuddy automation 驱动， 3分钟后用launchd兜底
   #   60 分钟：交易日 10:45 / 11:45 / 14:15 / 16:45
   #   日线    ：交易日 18:30
   #   两轮各自只取自己周期的行情，不再互相带取（原 use_as_confirm 日线确认已删除）

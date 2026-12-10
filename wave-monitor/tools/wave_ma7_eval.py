@@ -34,9 +34,9 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 import yaml  # noqa: E402
 
-from indicator import compute_indicators  # noqa: E402
-from kline_cache import KlineCache  # noqa: E402
-from utils import PROJECT_DIR, load_config  # noqa: E402
+from domains.signals.api import   compute_indicators  # noqa: E402
+from domains.data_feed.api import   KlineCache  # noqa: E402
+from domains.common.api import   PROJECT_DIR, load_config  # noqa: E402
 
 
 # ---------------------------------------------------------------- 平仓模拟

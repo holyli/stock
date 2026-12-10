@@ -1,0 +1,25 @@
+# 域 · common（共享工具/状态/统计）
+
+## 业务逻辑
+各域共享的纯工具与状态，不含交易判定：
+- `utils.py`：配置加载、交易日判断（A股/港股）、K线闭合校验（`validate_last_bar`）、换手倍数、市场归属（`market_of`）、时间窗口。
+- `state_store.py`：去重水位（`StateStore.should_push`，按 bar_time 去重）。
+- `scan_lock.py`：并发锁（`ScanLock`）。
+- `paper_report.py`：模拟盘统计（投入/盈亏/持仓/区间收益），**无胜率字段**。
+
+## 代码位置
+| 文件 | 职责 |
+|---|---|
+| `utils.py` | 配置/日志/交易日/闭合校验/换手/市场归属 |
+| `state_store.py` | 去重水位 |
+| `scan_lock.py` | 并发锁 |
+| `paper_report.py` | 模拟盘统计 |
+
+## 配置键
+`general.lock_wait_seconds`、`notify` 等（读取集中在 utils.load_config）。
+
+## 对外接口（api.py）
+`load_config`、`market_of`、`is_trading_day`、`trading_day_status`、`validate_last_bar`、`StateStore`、`ScanLock`、`flows`/`realized`/`summary` 等。
+
+## 变更记录
+- 2026-12-09：随业务域重构移入 `domains/common/`。

@@ -38,14 +38,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pandas as pd  # noqa: E402
-from broker import Account, Fill, Order, OrderStatus, Side  # noqa: E402
-from broker.paper import PaperBroker  # noqa: E402
-from kline_cache import KlineCache  # noqa: E402
+from domains.matching.api import   Account, Fill, Order, OrderStatus, Side  # noqa: E402
+from domains.matching.broker.paper import PaperBroker  # noqa: E402
+from domains.data_feed.api import   KlineCache  # noqa: E402
 from main import calculate  # noqa: E402
-from order_store import OrderStore  # noqa: E402
-from sell_rules import (RiskContext, SellConfig, evaluate_risk,  # noqa: E402
+from domains.order_exec.api import   OrderStore  # noqa: E402
+from domains.risk_exit.api import   (RiskContext, SellConfig, evaluate_risk,  # noqa: E402
                         trading_days_since)
-from utils import PROJECT_DIR, load_config, market_of  # noqa: E402
+from domains.common.api import   PROJECT_DIR, load_config, market_of  # noqa: E402
 
 DAILY_FMT = "%Y-%m-%d"
 # 各市场收盘时刻（分钟）用于 R1 收盘前窗口；与 sell_rules.MARKET_CLOSE_MINUTES 一致

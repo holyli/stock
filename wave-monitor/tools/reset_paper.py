@@ -31,8 +31,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from broker import OrderStatus, Side            # noqa: E402
-from order_store import OrderStore               # noqa: E402
+from domains.matching.api import   OrderStatus, Side            # noqa: E402
+from domains.order_exec.api import   OrderStore               # noqa: E402
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 DATA_DIR = PROJECT_DIR / "data"
@@ -62,7 +62,9 @@ def main() -> int:
     keep_orders = [o for o in orders if o.symbol in keep]
     drop_orders = len(orders) - len(keep_orders)
 
-    cash = float(acc.initial_cash)
+    # ★ 现金从 0 重算（2026-12-10 用户口径）：本金起点为 0，不是 10 万。
+    #   买入不受金额限制（cash 可为负）；卖出回笼用于后续买入；不足即补。
+    cash = 0.0
     for o in keep_orders:
         if o.status != OrderStatus.FILLED or o.filled_qty <= 0:
             continue
@@ -83,7 +85,7 @@ def main() -> int:
     print(f"订单流水   : {len(orders)} 行 → 保留 {len(keep_orders)} 行，丢弃 {drop_orders} 行")
     print(f"净值曲线   : {equity_rows} 行 → "
           f"{'保留' if args.keep_equity else '清空'}")
-    print(f"现金重算   : {acc.cash:,.2f} → {cash:,.2f}（初始资金 {acc.initial_cash:,.2f}）")
+    print(f"现金重算   : {acc.cash:,.2f} → {cash:,.2f}（从 0 起算；不足即补、不受限）")
     missing = [s for s in keep if s not in acc.positions]
     if missing:
         print(f"⚠ 以下保留标的当前没有持仓：{', '.join(missing)}")
@@ -106,8 +108,10 @@ def main() -> int:
         for o in keep_orders:
             fh.write(json.dumps(o.to_dict(), ensure_ascii=False) + "\n")
 
-    # 账户：持仓只留保留标的，现金按剩余成交重算
+    # 账户：持仓只留保留标的，现金从 0 按剩余成交重算；本金字段置 0，
+    # 使 flows() 的 injection（补现金）从 0 起算（2026-12-10 用户口径）。
     acc.positions = {k: v for k, v in acc.positions.items() if k in keep}
+    acc.initial_cash = 0.0
     acc.cash = round(cash, 2)
     store.save_account(acc)
 

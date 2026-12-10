@@ -26,8 +26,8 @@ from pathlib import Path
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_DIR))
 
-from utils import load_config, setup_logging  # noqa: E402
-from trade_engine import TradeEngine  # noqa: E402
+from domains.common.api import   load_config, setup_logging  # noqa: E402
+from domains.order_exec.api import   TradeEngine  # noqa: E402
 
 # 今日盘中漏掉的卖点（持仓标的）
 TARGETS = ["601318", "600760", "513180"]
@@ -83,9 +83,9 @@ def main() -> int:
     # 有实际成交/挂单 → 刷新看板并推送腾讯文档（否则云端看板滞后，看不到补挂结果）
     if done > 0 and not args.dry:
         try:
-            import scan_log
+            from domains.dashboard import scan_log
             scan_log.render_board()
-            from board_push import push_board_throttled
+            from domains.dashboard.api import   push_board_throttled
             pushed = push_board_throttled(0)   # 手动补挂，立即推、不受防抖
             logger.warning("补挂后看板刷新：%s",
                            "已推送腾讯文档" if pushed else "推送失败（见 board_push.log）")

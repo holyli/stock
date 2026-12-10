@@ -6,7 +6,7 @@
 
 | 时点 | 命令 | 特有回报项 | id |
 |---|---|---|---|
-| 09:35 | `main.py --period daily --trade-only` | 补单：日线买卖点 + m60 撤单卖单重挂（无则「本轮无补单成交」） | `e90b4e02-cdba-4342-bbdf-ab1740f1c114` |
+| 09:35 | `main.py --period daily --trade-only` | 补单：日线买卖点 + m60 卖点（含撤单重挂）（无则「本轮无补单成交」）；**m60 买点不补**（2026-12-10 口径） | `e90b4e02-cdba-4342-bbdf-ab1740f1c114` |
 | 10:45 | `main.py --period m60` | 交易日判断行 | `4e3c47c0-a1e5-4ad0-b73a-8bef27fb89ee` |
 | 11:45 | `main.py --period m60` | 交易日判断行 | `fb5f36c6-a19c-4c25-87ea-2f71efba8a35` |
 | 14:15 | `main.py --period m60` | 交易日判断行 | `cfdd7265-12c9-43aa-bed1-b25b5af1ede8` |
@@ -25,29 +25,20 @@
 
 | Label | 命令 | 触发 | 状态 |
 |---|---|---|---|
-| `com.wave-monitor.matcher` | `main.py --match-only` | `StartInterval 300` | **plist 已就绪，沙箱无法 bootstrap，须用户终端执行** |
+| `com.wave-monitor.matcher` | `tools/matcher_gate.py`（门卫，满足则 exec `main.py --match-only`） | `StartInterval 300` | **plist 已就绪，沙箱无法 bootstrap，须用户终端执行** |
 
 - 业务节奏在 `config.yaml` 的 `trade.match`：交易时间内、只要有未完成挂单，每 `interval_seconds`（默认 300s）撮一次。
 - 撮合一律用实时价（`westock quote`）；**无挂单时进程立即退出、0 请求**。
+- **定时器按需启停（2026-12-10）**：门卫 `matcher_gate.py` 每 5 分钟被拉起后——非交易日 / 非 `match.window` / 无未完成挂单 → `timer.stop()`（launchctl bootout **真正停掉定时器**，非仅进程秒退）；下单域产生新挂单且未即时成交（买/卖/风控/补单重挂 4 处）→ `timer.ensure_started()`（bootstrap）重新拉起。代码在 `domains/matching/timer.py`，launchctl 失败只记日志不抛异常。
 - 它不取 K 线、不算指标、不推信号、不写净值快照——净值曲线仍只由扫描轮次产生。
 - **成交后刷看板（防抖）**：本轮有真实成交时，重渲染看板并推腾讯文档；距上次推送不足 `board_push_debounce_seconds`（默认 60s）则跳过，合并极短时间内多笔成交。扫描轮有买卖点必刷、不受此防抖。详见 `board_push.push_board_throttled`。
 - 装载命令：`bash /Users/holyli/stock/wave-monitor/load_matcher.sh`（脚本内含 provenance 清除重试 + bootstrap + 验证）。
 - 卸载命令：`launchctl bootout gui/501/com.wave-monitor.matcher`。
 
 
-## 二、残留 launchd（双调度隐患，未处理）
+## 二、
 
-`config.yaml` 注释写「不使用 launchd」，但以下 4 个 plist 仍在 `~/Library/LaunchAgents/` 且 `launchctl print` 能查到服务定义：
 
-| Label | 命令 | 触发时点（工作日） |
-|---|---|---|
-| `com.wave-monitor` | `main.py --once --period m60` | 10:33 / 11:33 / 14:03 / 15:05 / 15:10 |
-| `com.wave-monitor.daily` | `main.py --once --period daily` | 18:30 |
-| `.awake` / `.awake.pm` | `wake_guard.sh`（唤醒保活） | 09:25 / 18:25 |
-
-日志实证 12-04 一天 34 次启动、两套时点并存（10:33 与 10:49、18:30:00 与 18:30:31）。服务当前 `runs=0 / not running` 属定时常态，是否仍按点触发需在下一交易日看 `logs/monitor.log` 确认。
-
-**卸载属系统级改动，必须先经用户单独确认**：`launchctl bootout gui/501/<label>`。本仓库只用 `*.plist.template` 保留模板。
 
 ## 三、去重与并发（不在调度层）
 

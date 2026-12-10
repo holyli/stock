@@ -153,19 +153,18 @@ python tools/backtest_filter.py --dim kdj_d --at 36 --no-base-filter
 
 ## 9. 文件说明
 
-| 文件 | 职责 |
+代码按**业务域**组织在 `domains/<域>/`，每域一个 `api.py` 导出公共接口（跨域只走 api），一个 `README.md` 记录业务逻辑。根目录只留 `main.py` 编排。
+
+| 目录 / 文件 | 职责 |
 |---|---|
 | `main.py` | 入口：取数 → 判交易日 → 算信号 → 推送 → 驱动交易 |
-| `indicator.py` | MA7/MA13、KDJ、信号状态机与各层过滤 |
-| `sell_rules.py` | **卖出唯一决策层**：信号卖点掩码 + 四条持仓退出判定 + 阈值加载 |
-| `fetcher.py` | westock 取数（批量 + 增量缓存），降级 akshare |
-| `trade_engine.py` | 模拟盘执行：下单、二次校验、统一每 5 分钟实时价撮合（`run_matcher`，见 `--match-only`）、退出决策执行 |
-| `broker/` | 撮合器与账户模型（`base.py` 券商抽象接口、`paper.py` 唯一实现；持仓含买点日 / 峰值） |
-| `order_store.py` | 订单与账户账本（jsonl 追加 + 状态覆盖） |
-| `notifier.py` | 企微推送 |
-| `scan_log.py` | 生成 `output/扫描看板.html` |
-| `board_push.py` / `update_board.sh` | 扫描结束把看板刷上腾讯文档云端（`scan_log.record_run` 自动调用，失败只记日志）；matcher 成交后走 `push_board_throttled`（60s 防抖合并，扫描轮有买卖点不受防抖） |
-| `launchd_fallback.sh` / `wake_guard.sh` | launchd 兜底任务（查 WorkBuddy 是否刚跑过）/ 唤醒保活 |
-| `paper_report.py` | 模拟盘统计（投入 / 盈亏 / 持仓 / 区间收益） |
-| `utils.py` | 交易日、K 线闭合校验、换手倍数等 |
+| `domains/data_feed/` | 获取数据：`fetcher.py`（westock 批量 + 增量缓存，降级 akshare）、`kline_cache.py`、`warm_cache.py` |
+| `domains/signals/` | 买卖点生成 + 买点过滤：`indicator.py`（MA7/MA13、KDJ、信号状态机） |
+| `domains/risk_exit/` | 风控卖点：`sell_rules.py`（**卖出唯一决策层**：信号卖点掩码 + 四条持仓退出判定 + 阈值加载）、`risk_engine.py`（风控执行） |
+| `domains/order_exec/` | 下单：`trade_engine.py`（下单、二次校验、挂单、补单）、`order_store.py`（订单与账户账本，jsonl 追加 + 状态覆盖）、`pending_signals.py` |
+| `domains/matching/` | 撮合交易：`matcher.py`（统一每 5 分钟实时价撮合 `run_matcher`、撤单重挂）、`fill_rules.py`（限价/成交判定）、`broker/`（`base.py` 券商抽象接口、`paper.py` 唯一实现，持仓含买点日/峰值） |
+| `domains/backfill/` | 补单（实现仍在 `order_exec`，本域留扩展位） |
+| `domains/dashboard/` | 生成看板：`scan_log.py`（`output/扫描看板.html`）、`board_push.py`（刷腾讯文档，`update_board.sh`；matcher 成交后走 `push_board_throttled` 60s 防抖） |
+| `domains/notify/` | 企微推送：`notifier.py` |
+| `domains/common/` | 共享工具/状态/统计：`utils.py`（交易日、闭合校验、换手倍数）、`state_store.py`（去重）、`scan_lock.py`（并发锁）、`paper_report.py`（模拟盘统计） |
 | `tools/` | 标定与可视化脚本；`backtest_filter.py` 是过滤器回测入口（见下） |

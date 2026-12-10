@@ -5,58 +5,63 @@
 ```
 调度（WorkBuddy automation / 残留 launchd）
   └─ main.py --period m60|daily [--trade-only]
-       ├─ utils：交易日判断、配置加载、闭合校验
-       ├─ fetcher.py + kline_cache.py：westock 批量取数 / 增量缓存（m60 与 daily 严格隔离）
+       ├─ domains.common：交易日判断、配置加载、闭合校验
+       ├─ domains.data_feed：westock 批量取数 / 增量缓存（m60 与 daily 严格隔离）
        ├─ main.calculate(df, cfg, period, code=...)
-       │    └─ indicator.compute_indicators(...)     纯指标列（ma7/ma13/KDJ/换手…）
-       │         └─ sell_rules.signal_sell_mask(...) 唯一产出 sell 列的位置
+       │    └─ domains.signals.compute_indicators(...)     纯指标列（ma7/ma13/KDJ/换手…）
+       │         └─ domains.risk_exit.signal_sell_mask(...) 唯一产出 sell 列的位置
        ├─ latest_signal() → BUY/SELL（买点优先）
-       ├─ notifier.py（企微） / scan_log.py（扫描看板）/ state_store.py（去重水位）
-       └─ trade_engine.TradeEngine
+       ├─ domains.notify（企微） / domains.dashboard（扫描看板）/ domains.common.state_store（去重水位）
+       └─ domains.order_exec.TradeEngine
             ├─ on_signal(BUY/SELL) → 挂限价单（幂等、时段、二次校验）
-            ├─ on_scan_end() → _risk_exits()
-            │    └─ sell_rules.evaluate_risk(...) 唯一风控判定位置
-            ├─ _match_open_orders() → broker/paper.py 撮合与费用
+            ├─ on_scan_end() → domains.risk_exit._risk_exits()
+            │    └─ domains.risk_exit.evaluate_risk(...) 唯一风控判定位置
+            ├─ _match_open_orders() → domains.matching（撮合与费用）
             └─ order_store.py → data/paper_*.jsonl 账本
 ```
 
-**分层原则**：`indicator.py` 只产指标列；`sell_rules.py` 只回答「为什么卖」；`trade_engine.py` 只负责执行（取价、幂等、撤单重挂、提交）；`main.py` 只做编排。定时任务只负责「到点执行一条命令」，不含任何判定逻辑。
+**分层原则**：`signals.indicator` 只产指标列；`risk_exit.sell_rules` 只回答「为什么卖」；`order_exec.trade_engine` 只负责执行（取价、幂等、撤单重挂、提交）；`main.py` 只做编排。定时任务只负责「到点执行一条命令」，不含任何判定逻辑。
 
 ## 二、工程结构
+
+**根目录只留**：`main.py`（编排）+ 配置文件 + 文档 + `domains/` + `tests/` + `tools/` + 运行时产物目录（`data/` `logs/` `output/`）。业务代码全部在 `domains/` 下按域组织。
 
 | 路径 | 职责 | 备注 |
 |---|---|---|
 | `main.py` | 入口与编排，CLI `--period/--trade-only/--force/--backtest` | `calculate()` 签名含 `code=None`，改动需同步 mock |
-| `indicator.py` | 纯指标计算 + 信号状态机 | 无 IO，便于单测复用 |
-| `sell_rules.py` | **卖出规则唯一决策层**：`SellConfig` / `signal_sell_mask` / `SellDecision` / `evaluate_risk` | 新增卖点或止盈只改这里 |
-| `trade_engine.py` | 模拟盘执行：下单、撮合、风控执行、报表驱动 | 判定已外移，本文件不再写 pnl 阈值 |
-| `broker/base.py` | 券商抽象接口（`Broker` ABC）；`paper.py` 是唯一实现，将来接富途新增 `broker/futu.py` 同接口，`trade_engine`/`order_store` 不改 | |
-| `broker/paper.py` | 撮合器、账户模型、费用（卖出印花税） | |
-| `order_store.py` | jsonl 追加订单 + 状态覆盖账户 | 账本不可手改 |
-| `fetcher.py` | westock 批量取数，akshare 降级 | 限频：分段、分批 ≤10 码、A/港不混批 |
-| `kline_cache.py` / `warm_cache.py` | K 线缓存读写 / 新增标的预热 | 深度数据放 `data/deep_history/` 独立目录 |
-| `utils.py` | 配置、日志、交易日、闭合校验、换手倍数、市场归属 | |
-| `notifier.py` / `scan_log.py` / `state_store.py` / `scan_lock.py` | 推送 / 看板 / 去重 / 并发锁 | 都是纯展示或状态，不含判定 |
-| `board_push.py` | 把看板刷上腾讯文档云端（`update_board.sh`）。两条路径：扫描轮由 `scan_log.record_run` 调 `push_board()`（有买卖点必刷、不受防抖）；matcher 成交由 `main._refresh_board_for_match` 调 `push_board_throttled()`（60s 防抖合并）。失败只记日志 | 纯展示，无重试 |
-| `update_board.sh` / `launchd_fallback.sh` / `wake_guard.sh` | 看板上传脚本 / launchd 兜底（查 WorkBuddy 是否刚跑过）/ 唤醒保活 | launchd 兜底资产 |
-| `paper_report.py` | 模拟盘统计（投入、盈亏、持仓），**无胜率字段** | |
-| `backtest.py` | 历史回测导出 CSV，供截图对照 | |
-| `tools/` | 离线评测与运维：`replay_recent.py`（回放）、`backtest_filter.py`（过滤器调参）、`warm_cache.py` 等 | 只读工具不得写账本；`--write` 只改 config 分类 |
-| `tests/` | `unittest`，当前 **196 例** | `test_sell_rules.py` 逐位一致性基线；`test_exit_rules.py` 四条退出集成 |
+| `domains/data_feed/` | ① 获取数据：`fetcher.py`、`kline_cache.py`、`warm_cache.py` | `api.py` 导出 `MarketFetcher`/`KlineCache` |
+| `domains/signals/` | ②③ 买卖点生成 + 买点过滤：`indicator.py` | `api.py` 导出 `compute_indicators`/`latest_signal` |
+| `domains/risk_exit/` | ④ 风控卖点：`sell_rules.py`（判定）、`risk_engine.py`（执行） | `api.py` 导出 `evaluate_risk`/`signal_sell_mask` |
+| `domains/order_exec/` | ⑤ 下单：`trade_engine.py`、`order_store.py`、`pending_signals.py` | `api.py` 导出 `TradeEngine`/`OrderStore`/`buy_qty` |
+| `domains/matching/` | ⑥ 撮合交易：`fill_rules.py`、`matcher.py`、`broker/` | `api.py` 导出 `PaperBroker`/`judge_fill`/`run_matcher` |
+| `domains/backfill/` | ⑦ 补单（实现仍在 order_exec，本域留扩展位） | |
+| `domains/dashboard/` | ⑧ 生成看板：`scan_log.py`、`board_push.py` | `api.py` 导出 `render_board`/`push_board` |
+| `domains/notify/` | 支撑·推送：`notifier.py` | `api.py` 导出 `Notifier` |
+| `domains/common/` | 支撑·共享：`utils.py`、`state_store.py`、`scan_lock.py`、`paper_report.py` | `api.py` 导出 `load_config`/`StateStore`/`ScanLock` |
+| `tools/` | 离线评测与运维：`replay_recent.py`、`backtest_filter.py`、`backtest.py` 等 | 只读工具不得写账本 |
+| `tests/` | `unittest`，当前 **206 例** | 基线随重构更新 |
 | `config.yaml` / `config.example.yaml` | 生效配置 / 模板 | 分类名单是回测产物 |
-| `*.plist.template` / `install.sh` / `wake_guard.sh` | 旧 launchd 调度资产（**残留，仍加载**） | 见 `schedule.md` |
 | `data/` `logs/` `output/` | 运行时产物 | `.gitignore` 已排除 |
 
 ## 三、业务领域地图（代码开发技能按此分章节）
 
-| # | 领域 | 主要文件 | 改动敏感点 |
+| # | 领域 | 目录 | 改动敏感点 |
 |---|---|---|---|
-| 1 | 信号与指标 | `indicator.py`、`sell_rules.py` | 逐位一致性、三种 signal_mode、买点/卖点不可混改 |
-| 2 | 撮合与风控 | `trade_engine.py`、`broker/paper.py`、`order_store.py` | 幂等键、T+1、账本格式、费用 |
-| 3 | 行情数据与缓存 | `fetcher.py`、`kline_cache.py`、`warm_cache.py` | 限频、分段、列名对齐、周期隔离 |
-| 4 | 扫描编排与推送 | `main.py`、`notifier.py`、`scan_log.py`、`state_store.py`、`utils.py` | 去重水位、闭合校验、mock 签名 |
-| 5 | 离线回测与评测 | `backtest.py`、`tools/*.py` | 只读、口径标注、`--dry` 隔离 |
-| 6 | 配置与调度 | `config.yaml`、`config.example.yaml`、automation、plist | 阈值集中、prompt 只管执行 |
+| 1 | 信号与指标 | `domains/signals/` | 逐位一致性、三种 signal_mode、买点/卖点不可混改 |
+| 2 | 撮合与风控 | `domains/matching/`、`domains/risk_exit/` | 幂等键、T+1、账本格式、费用 |
+| 3 | 行情数据与缓存 | `domains/data_feed/` | 限频、分段、列名对齐、周期隔离 |
+| 4 | 扫描编排与推送 | `main.py`、`domains/notify/`、`domains/dashboard/`、`domains/common/` | 去重水位、闭合校验、mock 签名 |
+| 5 | 离线回测与评测 | `tools/` | 只读、口径标注、`--dry` 隔离 |
+| 6 | 配置与调度 | `config.yaml`、automation、plist | 阈值集中、prompt 只管执行 |
+
+## 三·补 域间接口契约（2026-12-09 新增）
+
+- **跨域调用优先走 `domains/<域>/api.py`**（或经 `domains/<域>/__init__.py` re-export）。
+- **例外（因循环依赖）**：域间**下层依赖**（如 `order_exec.trade_engine` 依赖 `matching`/`common`/`notify`/`risk_exit` 的实现、`common.paper_report` 依赖 `matching`/`order_exec`）可用**完整模块路径**（`from domains.X.Y import`），但必须保持依赖方向无环，且**禁止 import 对方域实现文件造成环**。
+- **判断标准**：`main.py`（编排）、`tools/`、`tests/` 一律走 api；域内实现文件之间用完整路径；跨域下层依赖用完整路径（无环前提下）。
+- 每个 `api.py` 只导出该域公共函数/类；域内实现文件不对外。
+- 改接口签名 → 同步更新所有调用方 api 引用 + 域 `README.md` 的接口段。
+- **新增代码必须进对应 `domains/<域>/`**，禁止根目录平铺或跨域。
 
 详细编码步骤见 `.harness/skills/02-development.md`。
 

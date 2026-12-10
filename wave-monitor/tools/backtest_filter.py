@@ -37,8 +37,8 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 import yaml  # noqa: E402
 
-from indicator import compute_indicators, kdj_series  # noqa: E402
-from kline_cache import KlineCache  # noqa: E402
+from domains.signals.api import   compute_indicators, kdj_series  # noqa: E402
+from domains.data_feed.api import   KlineCache  # noqa: E402
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 

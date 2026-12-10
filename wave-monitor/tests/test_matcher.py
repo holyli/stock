@@ -16,9 +16,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from broker import Order, OrderStatus, Position, Side  # noqa: E402
-from order_store import OrderStore  # noqa: E402
-from trade_engine import TradeEngine  # noqa: E402
+from domains.matching.api import   Order, OrderStatus, Position, Side  # noqa: E402
+from domains.order_exec.api import   OrderStore  # noqa: E402
+from domains.order_exec.api import   TradeEngine  # noqa: E402
 
 SYMBOL = "300750"
 
@@ -249,6 +249,144 @@ class MatcherTests(unittest.TestCase):
         o.status = OrderStatus.CANCELLED
         self.assertFalse(eng._try_fill_live(o, 208.0))
         self.assertEqual(o.status, OrderStatus.CANCELLED)
+
+
+class PurgeStaleOrGhostTests(unittest.TestCase):
+    """下单前检查（2026-12-10 用户口径）：僵尸挂单 / 无持仓幽灵卖单清除。
+
+    覆盖两条约束：
+    1. 非上一交易日产生的挂单 → 撤单清除（11-25 僵尸单在 12-10 被唤醒成交的根源）。
+    2. 当前无持仓的卖单 → 撤单不挂（凭空卖出虚增现金的根源）。
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.store = OrderStore(Path(self._tmp.name))
+        self.cfg = {
+            "trade": {
+                "enabled": True, "symbols": [],
+                "order": {"limit_pct": 0.002},
+                "match": {"enabled": True, "instant": False,
+                          "interval_seconds": 300, "max_refill": 3,
+                          "window": ["00:00", "23:59"]},
+            }
+        }
+        self.live: dict[str, float] = {}
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _engine(self) -> TradeEngine:
+        eng = TradeEngine(self.cfg, None, store=self.store)
+        eng._live_prices = lambda extra=None: dict(self.live)
+        eng._notify = lambda order: None
+        eng._after_close = lambda market="cn": False
+        eng._is_preclose = lambda symbol: False
+        # 日期打桩：今天 12-10、上一交易日 12-09，模拟真实运行日
+        eng._today_str = lambda: "2026-12-10"
+        eng._prev_trading_day_str = lambda: "2026-12-09"
+        return eng
+
+    def _submit(self, eng: TradeEngine, order: Order) -> Order:
+        order = eng.broker.submit(order)
+        eng.store.append(order)
+        return order
+
+    def _mk(self, side, qty, limit, created, *, symbol=SYMBOL) -> Order:
+        return Order(order_id="", symbol=symbol, side=side, qty=qty,
+                     limit_price=limit, created_at=created,
+                     bar_time=created[:16], period="m60", signal_price=limit,
+                     idem_key=f"{symbol}|m60|{created[:16]}|{side.value}")
+
+    def _hold(self, eng: TradeEngine, qty: int = 200) -> None:
+        """直接在引擎账户里建持仓（与 eng.broker.account 同一引用）。"""
+        eng.broker.account.positions[SYMBOL] = Position(
+            symbol=SYMBOL, qty=qty, available=qty,
+            cost_price=200.0, last_price=200.0)
+
+    # ------------------------------------------------------------ 约束一
+
+    def test_stale_order_cleared(self):
+        """非上一交易日（如 11-25）产生的挂单 → 撤单清除。"""
+        eng = self._engine()
+        self._hold(eng)
+        o = self._submit(eng, self._mk(Side.SELL, 200, 200.01,
+                                       "2026-11-25 00:00:00"))
+        purged = self._purge(eng, o)
+        self.assertTrue(purged)
+        got = self.store.latest_states()[o.order_id]
+        self.assertEqual(got.status, OrderStatus.CANCELLED)
+        self.assertIn("下单前检查", got.note)
+
+    def test_prev_day_order_kept(self):
+        """上一交易日（12-09）的挂单 → 保留，不拦截。"""
+        eng = self._engine()
+        self._hold(eng)
+        o = self._submit(eng, self._mk(Side.SELL, 200, 200.01,
+                                       "2026-12-09 15:00:00"))
+        purged = self._purge(eng, o)
+        self.assertFalse(purged)
+        got = self.store.latest_states()[o.order_id]
+        self.assertEqual(got.status, OrderStatus.SUBMITTED)
+
+    def test_today_order_kept(self):
+        """今天（12-10）产生的挂单 → 保留。"""
+        eng = self._engine()
+        self._hold(eng)
+        o = self._submit(eng, self._mk(Side.SELL, 200, 200.01,
+                                       "2026-12-10 09:31:00"))
+        purged = self._purge(eng, o)
+        self.assertFalse(purged)
+        got = self.store.latest_states()[o.order_id]
+        self.assertEqual(got.status, OrderStatus.SUBMITTED)
+
+    # ------------------------------------------------------------ 约束二
+
+    def test_sell_without_position_cleared(self):
+        """当前无持仓的卖单（幽灵单）→ 撤单不挂。"""
+        eng = self._engine()
+        # 不建持仓：账户空仓
+        o = self._submit(eng, self._mk(Side.SELL, 200, 200.01,
+                                       "2026-12-10 09:31:00"))
+        purged = self._purge(eng, o)
+        self.assertTrue(purged)
+        got = self.store.latest_states()[o.order_id]
+        self.assertEqual(got.status, OrderStatus.CANCELLED)
+        self.assertIn("无持仓", got.note)
+
+    def test_sell_with_position_kept(self):
+        """当前有可卖持仓的卖单 → 保留。"""
+        eng = self._engine()
+        self._hold(eng)
+        o = self._submit(eng, self._mk(Side.SELL, 200, 200.01,
+                                       "2026-12-10 09:31:00"))
+        purged = self._purge(eng, o)
+        self.assertFalse(purged)
+        got = self.store.latest_states()[o.order_id]
+        self.assertEqual(got.status, OrderStatus.SUBMITTED)
+
+    def test_buy_order_skips_position_check(self):
+        """买单不做持仓校验（只有卖单才查持仓）。"""
+        eng = self._engine()
+        # 空仓的买单：不因无持仓被清（约束二只针对卖单）
+        o = self._submit(eng, self._mk(Side.BUY, 100, 200.0,
+                                       "2026-12-10 09:31:00"))
+        purged = self._purge(eng, o)
+        self.assertFalse(purged)
+
+    def test_stale_buy_also_cleared(self):
+        """非上一交易日的买单同样清除（约束一不分方向）。"""
+        eng = self._engine()
+        o = self._submit(eng, self._mk(Side.BUY, 100, 200.0,
+                                       "2026-11-25 00:00:00"))
+        purged = self._purge(eng, o)
+        self.assertTrue(purged)
+
+    # ------------------------------------------------------------ 工具
+
+    def _purge(self, eng, order: Order) -> bool:
+        from domains.matching.api import _purge_stale_or_ghost
+        return _purge_stale_or_ghost(eng, order)
 
 
 if __name__ == "__main__":

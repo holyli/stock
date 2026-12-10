@@ -14,14 +14,14 @@ import argparse
 import logging
 import sys
 
-from fetcher import MarketFetcher
-from indicator import compute_indicators, latest_signal
-from notifier import Notifier
-from scan_lock import ScanLock
-from state_store import StateStore
-import scan_log
-from trade_engine import TradeEngine
-from utils import (is_today_bar, load_config, market_of, setup_logging,
+from domains.data_feed.api import MarketFetcher
+from domains.signals.api import compute_indicators, latest_signal
+from domains.notify.api import Notifier
+from domains.common.api import ScanLock
+from domains.common.api import StateStore
+from domains.dashboard import scan_log
+from domains.order_exec.api import TradeEngine
+from domains.common.api import(is_today_bar, load_config, market_of, setup_logging,
                    trading_day_status, turnover_multiple, validate_last_bar)
 
 PERIODS = ("m60", "daily")
@@ -375,11 +375,11 @@ def _refresh_board_for_match(cfg: dict, logger: logging.Logger) -> None:
     多笔撮合成交」的重复推送。
     """
     try:
-        import scan_log
+        from domains.dashboard import scan_log
         scan_log.render_board()
         mcfg = (cfg.get("trade", {}) or {}).get("match", {}) or {}
         debounce = max(1, int(mcfg.get("board_push_debounce_seconds", 60) or 60))
-        from board_push import push_board_throttled
+        from domains.dashboard.api import push_board_throttled
         pushed = push_board_throttled(debounce)
         logger.info("看板刷新（matcher 成交）：%s",
                     "已推送腾讯文档" if pushed else "防抖跳过（距上次不足冷却期）")
@@ -423,7 +423,7 @@ def main(argv: list[str] | None = None) -> int:
                 cfg.get("general", {}).get("dry_run"), args.period or "all")
 
     if args.backtest:
-        from backtest import run_backtest
+        from tools.backtest import run_backtest
         return run_backtest(cfg, args, logger)
     if getattr(args, "backfill", False):
         return run_backfill_once(cfg, logger, dry=bool(getattr(args, "dry", False)))

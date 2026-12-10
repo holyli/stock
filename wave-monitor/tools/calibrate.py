@@ -40,7 +40,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from indicator import compute_indicators  # noqa: E402
+from domains.signals.api import   compute_indicators  # noqa: E402
 
 
 # ---------------------------------------------------------------- 真值与匹配

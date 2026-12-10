@@ -10,7 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import utils  # noqa: E402
+from domains.common import utils  # noqa: E402
 
 
 def _kline_proc(dates, returncode=0):
@@ -207,22 +207,22 @@ class Ma7DevWarnTests(unittest.TestCase):
         return base
 
     def test_warns_when_deviation_exceeds(self):
-        from notifier import format_signal
+        from domains.notify.api import   format_signal
         out = format_signal(self._payload(close=105.0))
         self.assertIn("追高阈值", out)
         self.assertIn("+5.00%", out)
 
     def test_silent_below_threshold(self):
-        from notifier import format_signal
+        from domains.notify.api import   format_signal
         out = format_signal(self._payload(close=101.0))
         self.assertNotIn("追高阈值", out)
 
     def test_no_warn_for_sell(self):
-        from notifier import format_signal
+        from domains.notify.api import   format_signal
         out = format_signal(self._payload(signal="SELL", close=105.0))
         self.assertNotIn("追高阈值", out)
 
     def test_disabled_when_zero(self):
-        from notifier import format_signal
+        from domains.notify.api import   format_signal
         out = format_signal(self._payload(close=105.0, ma7_dev_warn_pct=0))
         self.assertNotIn("追高阈值", out)

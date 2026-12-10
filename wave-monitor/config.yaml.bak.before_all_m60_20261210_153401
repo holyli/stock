@@ -1,0 +1,285 @@
+# 波段助手监控 — 实际配置
+# 系数与换手率阈值均为推测值，详见 CONTEXT.md / PLAN.md，调参后更新本文件。
+
+general:
+  timezone: Asia/Shanghai
+  log_level: INFO
+  dry_run: false  # 2026-11-25 已用 --live 验证 webhook 连通，切为实盘推送
+  lock_wait_seconds: 300  # 同一时刻只允许一个扫描进程；后到的先等前一轮跑完再继续
+
+fetch:
+  use_westock: true             # 只走本机 westock CLI
+  fallback_to_akshare: false    # 关闭 akshare/东财降级：拿不到就跳过本轮
+                                # 原因：17 只标的时降级会把东财 IP 打到限流，
+                                # 反而让后面 20 多个标的全部失败
+  westock_cli: ~/.local/bin/westock
+  # 限频来自上游服务端（腾讯行情 / 东财）按 IP + 接口的滑动窗口与并发频控，
+  # 不是 westock 本地配额。因此降请求量的手段是「合并 + 复用缓存」，而不是增大间隔。
+  batch_size: 20          # 单条命令最多拼多少只代码：17 只 = 1 次请求（原来 17 次）
+  interval_seconds: 2.0   # 仅约束批次之间的间隔；批量后每轮只有 1~2 次请求
+  retries: 3
+  backoff_seconds: [1, 3, 8]
+  history_bars: 120
+
+indicator:
+  # 官方两个系数只有比值有意义：rho = k2 / k1，是 MA7/MA13 的穿越阈值
+  # rho < 1 偏多（金叉提前、死叉滞后）；rho > 1 偏空
+  rho: 1.000                    # 默认买入阈值 k2/k1
+  rho_sell: 1.000               # 默认卖出阈值；高于 rho 时形成死区，抑制小波动假卖
+  signal_mode: cross            # cross=金叉/死叉首点；state=状态切换（含二买）；ma7=收盘 vs 快线 MA7
+  signal_mode_by_period:        # 按周期覆盖（2026-11-24 逐根核对后新增）
+    m60: ma7                    # 60 分钟改用 ma7：收盘回到/站上 MA7 标买，与同花顺截图逐根对齐
+    daily: ma7                  # 日线 2026-11-25 标定后同样切 ma7：MA7/MA13 金叉
+                                # 相对真值中位滞后 5~6 根，±1 根口径下不可用
+  ma7_lead_pct: 0.0             # ma7 口径买点提前量(%)，2026-11-25 晚改成 0
+                                # 原因：改用 signal_shift 把信号整体前移一根后，
+                                # 提前量做的事被平移覆盖，两者叠加反而互相干扰
+                                # （lead 0.3 + shift → 精度 55.7；lead 0 + shift → 56.5）
+  turnover_rel_min: 1.0         # 相对换手门：换手 >= 1.00 × 近 20 根中位，买/卖两侧都卡
+                                # 绝对换手门跨标的不可比（宁德 60m 单根 0.07% vs 光线 0.7%）
+  signal_shift: 0               # 信号位置整体平移（根）：0 = 不平移（实盘口径）
+                                # 复盘画图对齐同花顺时临时改成 -1（同根命中 6%→46%）
+                                # ⚠ 实盘必须为 0：-1 等于提前一根使用未来信息，
+                                #   且会让推送的触发时间与去重键指向前一根
+  skip_buy_after_sell: true     # 丢弃「前一根是卖点」的买点（先平移再判断）
+  ma7_dev_warn_pct: 2.0         # 买点偏离 MA7 超过该值时，推送里加风险提示（不过滤）
+  ma7_max_dev_pct: 0.0          # 【已验证·暂未启用】追高过滤：买点偏离 MA7 超过 N% 则剔除
+                                # 回测（2026-12-04，52 个样本）：设 2.0 时胜率 50%→56%，
+                                # 被砍的 30 个买点胜率仅 40%；1.5~2.5% 是平台区，2% 最优。
+                                # 暂关原因：买点已足够稀疏，再叠会让信号过于稀疏。
+                                # 若后续发现「追高型」买点频繁失败，把它改回 2.0 即可。
+  kdj_d_max: 36                 # 买点要求 KDJ 的 D < 36（超买不追高）；0 = 关闭过滤
+                                # 2026-12-04 回测：D≥36 的买点后 5 根 −1.98%、胜率 34%，
+                                # 保留组 +1.94%、55%；全部买点 189 → 118（砍 38%）
+                                # 压制震荡区卖完立刻回买的横跳：信号 66→62、精度 56.1→56.5
+  buy_close_pos_min: 0.6        # 买点要求收盘价位于当根振幅上部（0~1）；0 = 关闭
+                                # 2026-12-04 中际旭创假突破：10:30 开 494、冲高 501.35、
+                                # 收 491.66，收盘仅在振幅下 9% 却出了买点。0.6 = 收盘须
+                                # 在振幅上 40% 以上，一并配合 require_bullish_candle 收阳
+  sell_turnover_rel_min: 0.0    # 卖点方向的相对换手门，独立于买点；0 = 关闭
+                                # 缩量跌破同样要卖（12-04 11:30 中际旭创 1.157 倍临界被吞）
+  rho_by_period:                # 按周期覆盖；删掉某项即用上面的默认 rho
+    m60: 0.994                  # 60分钟买入偏早
+    daily: 1.000
+  rho_sell_by_period:           # 卖出用更高阈值，死叉提前且不易在阈值附近抖动
+    m60: 1.000
+    daily: 1.000
+  hold_rule:                    # 三态过滤：处于金叉上方 + 收阳 + 换手达标 = 黄柱持有
+    require_bullish_candle: true
+    turnover_threshold_60m: 0.1   # 60 分钟 cross 模式标定值（关闭二买后需降低阈值才能保留买点）
+    turnover_threshold_daily: 0.5 # 日线随 rho 一起标定；1.5%~2% 会漏掉多数买点
+
+periods:
+  # 日线与 60 分钟彻底分离；定时全部优先 WorkBuddy automation 驱动， 3分钟后用launchd兜底
+  #   60 分钟：交易日 10:45 / 11:45 / 14:15 / 16:45
+  #   日线    ：交易日 18:30
+  #   两轮各自只取自己周期的行情，不再互相带取（原 use_as_confirm 日线确认已删除）
+  m60:
+    enabled: true
+    push: true
+  daily:
+    enabled: true       # 日线买卖点独立监测，18:30 单独一轮
+    push: true
+
+dedup:
+  merge_cross_period: false   # false = 两个周期严格分别推送
+  key_by_bar_time: true
+
+notify:
+  webhook_key_env: WECOM_WEBHOOK_KEY  # 只写变量名；真实 key 存 ~/.env，绝不入 git
+  max_per_minute: 15
+
+# ============================================================================
+# 卖出规则总览（索引注释，不参与计算；2026-12-06 整理）
+# 唯一决策代码 sell_rules.py：信号卖点掩码 + 风控卖出判定。
+# 定时任务（WorkBuddy automation / launchd）只负责到点执行 main.py，
+# 其 prompt 不含任何阈值与判定逻辑；改规则只改 sell_rules.py 与下列配置项。
+#
+#  ① 信号卖点  indicator.py → sell_rules.signal_sell_mask
+#       规则：MA7 下穿（前一根 close>MA7、当根 close≤MA7）且换手门通过
+#       indicator.signal_mode_by_period / signal_shift / skip_buy_after_sell
+#       indicator.hold_rule.turnover_threshold_60m|daily（绝对换手门）
+#       indicator.sell_turnover_rel_min（卖点相对换手门，0 = 关闭）
+#  ② 持仓退出决策  trade_engine._risk_exits → sell_rules.evaluate_risk
+#       优先级 R2 累计亏损6% > R1 港股收盘前4% > R4 高点回撤8% > R3 满5日收益<3%
+#       trade.risk.stop_loss_pct / preclose_stop_pct / preclose_minutes /
+#       preclose_hk_only / time_exit_days / time_exit_min_profit_pct /
+#       trail_drawdown_pct（preclose_cn|hk 仅作回退）
+#  ③ 下单成交  trade_engine.on_signal / broker/paper.py（执行层，不含判定）
+#       trade.order.limit_pct / order_window(_hk) / timeout_bars
+#       trade.verify.drift_pct / trade.fee.stamp_tax_cn_sell|stamp_tax_hk
+#  ④ 运行时无 15% 固定止盈（仅离线评测模拟过）；R4 回撤退出不等于止盈
+# ============================================================================
+
+trade:
+  enabled: true           # 模拟盘开关；false 时完全不影响现有推送
+  mode: paper             # paper = 本地模拟撮合，不接任何券商
+  dry_run: false          # true 时只记「打算下的单」，不撮合
+  # 不设本金上限：买入不做资金校验。「投入」= 累计买入 − 卖出回笼，
+  # 空仓且从未交易时为 0，周转的钱不会被重复计入。
+  symbols: []             # 空 = 全部监测标的都生效模拟交易
+  lot_size:
+    default: 100          # A 股 100 股/手
+    hk00700: 100          # 港股按标的实际每手，缺失时用 default
+  order:
+    # 挂单价 = 实时价 ± 让价，再受信号价 ± 封顶约束，兼顾成交率与滑点控制
+    # 2026-12-08 用户改：买单三重封顶 = min(实时价×1.002, 买点价×1.01, 昨收×1.03)
+    limit_pct: 0.002      # 相对实时价：买 +0.2% / 卖 -0.2%
+    max_slip_pct: 0.01    # 相对买点价（信号收盘）：买最高 +1%（m60 与 daily 统一）
+    max_slip_pct_daily: 0.02  # 保留兼容；2026-12-08 起买单封顶统一用 max_slip_pct 1%
+    chase_prev_close_pct: 3.0 # 相对上一交易日收盘价：买单追高封顶上浮 ≤3%（2026-12-08 用户改）
+    order_window: ["09:30", "15:00"]      # A 股可下单时段；16:45 / 18:30 只推信号
+    order_window_hk: ["09:30", "16:00"]   # 港股晚一小时收盘，15:45 那轮仍可成交
+    min_buy_amount: 40000 # 单笔买入目标金额：一手>此值则只买一手；否则按整手加码到不超过此值
+                          # 2026-12-09 用户改：由"加码到≥4万"改为"最多4万"（向下取整）
+                          # 2026-12-05 由 1 万调为 4 万：提高单笔仓位、减少小额试单
+    # 2026-12-09 用户改：移除 max_units_per_symbol 手数上限（无其他加仓限制），
+    # 单笔股数只由 _buy_qty 的「最多 min_buy_amount」约束，不再限制单标的总持仓。
+    timeout_bars: 2       # 挂 2 根 K 线仍未成交则撤单
+  verify:
+    enabled: true         # 下单前重拉该根 K 线，确认收盘价未被数据源改写
+    drift_pct: 0.001      # 偏离超过 0.1% 视为未定稿，放弃该信号
+  # 统一撮合（2026-12-08 用户改）：交易时间内、只要有未完成挂单，每 interval_seconds
+  # 撮一次（默认 300s=5 分钟）。撮合一律用实时价（quote）。1 分钟线滞后约 15 分钟，
+  # 不能用于分钟级撮合。入口：main.py --match-only，由 launchd com.wave-monitor.matcher
+  # 每 5 分钟拉起（StartInterval 300）。
+  match:
+    enabled: true
+    instant: true             # 下单当下用实时价判一次成交（复用本轮已取价，0 额外请求）
+    interval_seconds: 300     # 统一撮合间隔（秒）；与 launchd StartInterval 对应
+    source: quote             # quote=实时价（默认）/ m1=分钟线回溯（旧口径）
+    max_refill: 3             # 卖单撤单重挂次数上限（防下跌行情每轮重挂）
+    window: ["09:31", "16:01"]  # 撮合有效时段，避开集合竞价
+    quote_fail_limit: 3       # 连续取价失败多少个 tick 后本轮退出
+    board_push_debounce_seconds: 60  # matcher 成交后刷看板的防抖窗口（秒）；
+                                     # 扫描轮有买卖点不受此约束，只合并极短时间内多笔成交
+  risk:
+    # 四条退出规则（2026-12-06 用户拍板，替换旧「6% 止损 + 盘前 4%」两条）
+    # 判定与优先级见 sell_rules.py；收盘前窗口由 preclose_minutes 从收盘时刻倒推。
+    # 阈值来自 3 年 256 买点只读测算：5日+8% 组合均收益最高、大赢家只 -1。
+    # 卖单未收盘就每轮持续检查：可成交则等、卖不掉则撤旧按新价重挂，成交后才停。
+    # 2026-12-06 用户追加：R1 改为「所有股票（含 A 股）收盘前 30 分钟持仓亏损≥4%」，
+    #   基准为持仓摊薄成本（非当日买入价），A 股 T+1 冻结部分不可卖、通知说明。
+    stop_loss_pct: 6.0              # R2 累计亏损 ≥6%（本轮该标的无买点）
+    preclose_stop_pct: 4.0          # R1 收盘前 30 分钟持仓亏损 ≥4%
+    preclose_minutes: 30            # 收盘前窗口：港 15:30-16:00 / A 14:30-15:00
+    preclose_hk_only: false         # R1 覆盖所有股票；true 则仅港股
+    time_exit_days: 5               # R3 距最近买点满 5 个交易日
+    time_exit_min_profit_pct: 3.0   # R3 且收益 <3%（含亏损）退出
+    trail_drawdown_pct: 8.0         # R4 自买点后高点回撤 ≥8% 退出
+    preclose_cn: ["14:30", "15:00"] # 兼容/展示；preclose_minutes<=0 时作回退
+    preclose_hk: ["15:30", "16:00"]
+    # MA7 卖出模式（2026-12-07 用户改：按周期选）
+    #   immediate = 下穿当根即卖（m60 短周期，快进快出）
+    #   confirm   = 下穿后确认一根（daily 长周期，减少假卖点）
+    ma7_confirm: true                # 确认一根机制总开关（false=全周期下穿即卖）
+    ma7_mode_by_period:              # 按周期选模式（只在 ma7_confirm=true 时生效）
+      m60: "immediate"
+      daily: "confirm"
+  fee:
+    commission_rate: 0.0003
+    commission_min: 5.0
+    stamp_tax_cn_sell: 0.001
+    stamp_tax_hk: 0.001
+
+# 自选股清单：把下面的示例替换成你自己的标的
+# 周期归属（2026-12-07 用户定）：一只标的只归一个周期，已全量显式标注，勿再留空。
+#   period: "m60"    → 只跑 60 分钟，日线轮跳过（收盘后不产生日线信号）
+#   period: "daily"  → 只跑日线，m60 轮跳过（收盘后出信号，次日开盘前补单）
+#   省略 = both（两个周期都跑）是旧默认值，现仅作向后兼容，本清单不再使用。
+symbols:
+  # 港股（必须显式 hk 前缀；恒指相关标的收盘 16:00，晚于 A 股）
+  - code: "hk00700"
+    name: "腾讯集团"
+    period: "m60"
+  - code: "hk00772"
+    name: "阅文集团"
+    period: "m60"
+  - code: "hk01810"
+    name: "小米集团-W"
+    period: "m60"
+  # A 股 · 沪市
+  - code: "601318"
+    name: "中国平安"
+    period: "m60"
+  - code: "601899"
+    name: "紫金矿业"
+    period: "m60"
+  - code: "601012"
+    name: "隆基绿能"
+    period: "daily"       # 日线标的：只跑 daily 周期，收盘后挂单等次日成交
+  - code: "603259"
+    name: "药明康德"
+    period: "daily"       # 日线标的
+  - code: "603986"
+    name: "兆易创新"
+    period: "daily"       # 日线标的
+  - code: "600760"
+    name: "中航沈飞"
+    period: "m60"
+  # A 股 · 深市
+  - code: "000333"
+    name: "美的集团"
+    period: "m60"
+  - code: "001337"
+    name: "四川黄金"
+    period: "m60"
+  - code: "001979"
+    name: "招商蛇口"
+    period: "m60"
+  - code: "300251"
+    name: "光线传媒"
+    period: "m60"
+  - code: "300308"
+    name: "中际旭创"
+    period: "daily"       # 日线标的：只跑 daily 周期，收盘后挂单等次日成交
+  - code: "300750"
+    name: "宁德时代"
+    period: "m60"
+  - code: "300085"
+    name: "银之杰"
+    period: "m60"
+  - code: "302132"
+    name: "中航成飞"
+    period: "m60"
+  - code: "002261"
+    name: "拓维信息"
+    period: "m60"
+  - code: "002180"
+    name: "奔图科技"
+    period: "m60"
+  - code: "002594"
+    name: "比亚迪"
+    period: "daily"       # 日线标的：只跑 daily 周期，收盘后挂单等次日成交
+  - code: "002460"
+    name: "赣锋锂业"
+    period: "daily"       # 日线标的
+  - code: "002202"
+    name: "金风科技"
+    period: "m60"
+  # A 股 · 科创板
+  - code: "688256"
+    name: "寒武纪"
+    period: "m60"
+  - code: "688836"
+    name: "宇树科技"
+    period: "m60"
+  - code: "688347"
+    name: "华虹宏力"
+    period: "m60"
+  - code: "688017"
+    name: "绿的谐波"
+    period: "m60"
+  # ETF（5 开头走上交所，159 开头走深交所）
+  - code: "159530"
+    name: "机器人ETF易方达"
+    period: "m60"
+  - code: "513180"
+    name: "恒生科技ETF"
+    period: "m60"
+  - code: "589100"
+    name: "科创芯片ETF国泰"
+    period: "m60"
+  - code: "589720"
+    name: "科创创新药ETF国泰"
+    period: "m60"

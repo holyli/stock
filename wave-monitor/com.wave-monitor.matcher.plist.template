@@ -4,16 +4,16 @@
 <dict>
     <key>Label</key>
     <string>com.wave-monitor.matcher</string>
-    <!-- 统一撮合心跳（2026-12-08 用户改）：每 5 分钟拉起一次 main.py --match-only。
-         业务节奏在 config.yaml 的 trade.match：交易时间内只要有未完成挂单，
-         每 interval_seconds（默认 300s）撮一次；无挂单时进程立即退出、0 请求。
+    <!-- 统一撮合心跳（2026-12-08 用户改，2026-12-10 加启停）：每 5 分钟拉起一次门卫 tools/matcher_gate.py。
+         门卫判定：非交易日 / 不在撮合窗口 / 无未完成挂单 → 真正停掉本定时器（bootout），
+         避免 launchd 空转；交易时段且有挂单 → 确保定时器在跑并 exec 主 matcher（main.py --match-only）。
+         下单域产生新挂单时（domains/matching/timer.py ensure_started）重新 bootstrap 拉起。
          装载：launchctl bootstrap gui/501 ~/Library/LaunchAgents/com.wave-monitor.matcher.plist
          卸载：launchctl bootout gui/501/com.wave-monitor.matcher -->
     <key>ProgramArguments</key>
     <array>
         <string>__PROJECT_DIR__/.venv/bin/python</string>
-        <string>__PROJECT_DIR__/main.py</string>
-        <string>--match-only</string>
+        <string>__PROJECT_DIR__/tools/matcher_gate.py</string>
     </array>
     <key>WorkingDirectory</key>
     <string>__PROJECT_DIR__</string>

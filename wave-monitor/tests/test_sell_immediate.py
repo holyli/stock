@@ -13,10 +13,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from broker import Account, OrderStatus, Position, Side  # noqa: E402
-from order_store import OrderStore  # noqa: E402
-from pending_signals import PendingSignals  # noqa: E402
-from trade_engine import TradeEngine  # noqa: E402
+from domains.matching.api import   Account, OrderStatus, Position, Side  # noqa: E402
+from domains.order_exec.api import   OrderStore  # noqa: E402
+from domains.order_exec.api import   PendingSignals  # noqa: E402
+from domains.order_exec.api import   TradeEngine  # noqa: E402
 
 
 def _mk_cfg(tmp: Path) -> dict:
@@ -65,7 +65,11 @@ class SellSignalTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _payload(self, symbol="600760", signal="SELL", period="m60",
-                 bar="2026-12-09 15:00", close=44.0):
+                 bar=None, close=44.0):
+        # bar 缺省用「今天」——下单 created_at=_now() 是真实时间，
+        # 固定历史日期会让 load_orders(today) 读不到订单（日期漂移）
+        if bar is None:
+            bar = f"{date.today().isoformat()} 15:00"
         return {"symbol": symbol, "period": period, "signal": signal,
                 "close": close, "time": bar}
 
@@ -73,13 +77,14 @@ class SellSignalTests(unittest.TestCase):
         """交易时段内 SELL 信号 → 立即下卖单（SUBMMITTED，非暂存）。"""
         # 强制认为在下单窗口内（绕过当前真实时间）
         order = self.engine._on_sell_signal(
-            self._payload(), "2026-12-09 15:00", bypass_window=True)
+            self._payload(), f"{date.today().isoformat()} 15:00",
+            bypass_window=True)
         self.assertIsNotNone(order)
         self.assertEqual(order.side, Side.SELL)
         self.assertIn(order.status, (OrderStatus.SUBMITTED,
                                      OrderStatus.FILLED))
         # 应写入订单流
-        recs = self.store.load_orders("2026-12-09")
+        recs = self.store.load_orders(date.today().isoformat())
         self.assertTrue(any(o.symbol == "600760" and o.side == Side.SELL
                             for o in recs))
 
@@ -152,13 +157,14 @@ class RiskExitGuardTests(unittest.TestCase):
     def test_risk_exit_skips_when_sell_already_submitted(self):
         """本轮 scan_signal=SELL 且已有卖单 → _risk_exits 跳过，不重复卖。"""
         # 先让 on_signal 下一个 SELL 卖单（bypass 窗口）
+        today_str = date.today().isoformat()
         self.engine._scan_signals["600760"] = "SELL"
         self.engine._on_sell_signal(
             {"symbol": "600760", "period": "m60", "signal": "SELL",
-             "close": 44.0, "time": "2026-12-09 10:30"},
-            "2026-12-09 10:30", bypass_window=True)
+             "close": 44.0, "time": f"{today_str} 10:30"},
+            f"{today_str} 10:30", bypass_window=True)
         # 现在跑 _risk_exits，应跳过该标的
-        today = "2026-12-09"
+        today = today_str
         has = self.engine._has_today_sell_order("600760", today)
         self.assertTrue(has)
         # _risk_exits 空 frames 时，防重复守卫会先 continue（不产生额外卖单）

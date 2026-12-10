@@ -11,9 +11,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import kline_cache  # noqa: E402
-import utils  # noqa: E402
-from fetcher import MarketFetcher  # noqa: E402
+from domains.data_feed import kline_cache  # noqa: E402
+from domains.common import utils  # noqa: E402
+from domains.data_feed.api import   MarketFetcher  # noqa: E402
 
 
 def _open_stub(value: bool = True):

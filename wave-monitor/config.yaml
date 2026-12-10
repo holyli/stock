@@ -70,7 +70,7 @@ indicator:
     turnover_threshold_daily: 0.5 # 日线随 rho 一起标定；1.5%~2% 会漏掉多数买点
 
 periods:
-  # 日线与 60 分钟彻底分离；定时全部由 WorkBuddy automation 驱动（不使用 launchd）：
+  # 日线与 60 分钟彻底分离；定时全部优先 WorkBuddy automation 驱动， 3分钟后用launchd兜底
   #   60 分钟：交易日 10:45 / 11:45 / 14:15 / 16:45
   #   日线    ：交易日 18:30
   #   两轮各自只取自己周期的行情，不再互相带取（原 use_as_confirm 日线确认已删除）
@@ -101,7 +101,8 @@ notify:
 #       indicator.hold_rule.turnover_threshold_60m|daily（绝对换手门）
 #       indicator.sell_turnover_rel_min（卖点相对换手门，0 = 关闭）
 #  ② 持仓退出决策  trade_engine._risk_exits → sell_rules.evaluate_risk
-#       优先级 R2 累计亏损6% > R1 港股收盘前4% > R4 高点回撤8% > R3 满5日收益<3%
+#       优先级 R4 高点回撤8% > R2 累计亏损6% > R3 满5日收益<3% > R1 收盘前4%
+#       2026-12-10 起 r2_enabled: false（R2 关闭；实盘/重放共用同一配置）
 #       trade.risk.stop_loss_pct / preclose_stop_pct / preclose_minutes /
 #       preclose_hk_only / time_exit_days / time_exit_min_profit_pct /
 #       trail_drawdown_pct（preclose_cn|hk 仅作回退）
@@ -161,6 +162,7 @@ trade:
     # 2026-12-06 用户追加：R1 改为「所有股票（含 A 股）收盘前 30 分钟持仓亏损≥4%」，
     #   基准为持仓摊薄成本（非当日买入价），A 股 T+1 冻结部分不可卖、通知说明。
     stop_loss_pct: 6.0              # R2 累计亏损 ≥6%（本轮该标的无买点）
+    r2_enabled: false               # 2026-12-10 用户要求：禁用 R2；实盘/重放共用同一开关，重开改 true
     preclose_stop_pct: 4.0          # R1 收盘前 30 分钟持仓亏损 ≥4%
     preclose_minutes: 30            # 收盘前窗口：港 15:30-16:00 / A 14:30-15:00
     preclose_hk_only: false         # R1 覆盖所有股票；true 则仅港股
@@ -207,13 +209,13 @@ symbols:
     period: "m60"
   - code: "601012"
     name: "隆基绿能"
-    period: "daily"       # 日线标的：只跑 daily 周期，收盘后挂单等次日成交
+    period: "m60"         # 2026-12-10 用户改：全部标的统一走 m60 交易
   - code: "603259"
     name: "药明康德"
-    period: "daily"       # 日线标的
+    period: "m60"         # 2026-12-10 用户改：全部标的统一走 m60 交易
   - code: "603986"
     name: "兆易创新"
-    period: "daily"       # 日线标的
+    period: "m60"         # 2026-12-10 用户改：全部标的统一走 m60 交易
   - code: "600760"
     name: "中航沈飞"
     period: "m60"
@@ -232,7 +234,7 @@ symbols:
     period: "m60"
   - code: "300308"
     name: "中际旭创"
-    period: "daily"       # 日线标的：只跑 daily 周期，收盘后挂单等次日成交
+    period: "m60"         # 2026-12-10 用户改：全部标的统一走 m60 交易
   - code: "300750"
     name: "宁德时代"
     period: "m60"
@@ -250,10 +252,10 @@ symbols:
     period: "m60"
   - code: "002594"
     name: "比亚迪"
-    period: "daily"       # 日线标的：只跑 daily 周期，收盘后挂单等次日成交
+    period: "m60"         # 2026-12-10 用户改：全部标的统一走 m60 交易
   - code: "002460"
     name: "赣锋锂业"
-    period: "daily"       # 日线标的
+    period: "m60"         # 2026-12-10 用户改：全部标的统一走 m60 交易
   - code: "002202"
     name: "金风科技"
     period: "m60"

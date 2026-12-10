@@ -9,13 +9,18 @@ from __future__ import annotations
 import sys
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from broker import Order, OrderStatus, Side  # noqa: E402
-from order_store import OrderStore  # noqa: E402
-from paper_report import realized  # noqa: E402
+from domains.matching.api import (  # noqa: E402
+    Account, Order, OrderStatus, Position, Side,
+)
+from domains.order_exec.api import OrderStore  # noqa: E402
+from domains.common.api import (  # noqa: E402
+    current_holding_days, realized, summary,
+)
 
 
 def _fill(oid: str, side: Side, qty: int, price: float, fee: float,
@@ -48,6 +53,7 @@ class RealizedTests(unittest.TestCase):
         self.assertAlmostEqual(c["pnl_pct"], 0.11, places=2)
         self.assertEqual((c["first_buy"], c["last_sell"]),
                          ("2026-12-03", "2026-12-04"))
+        self.assertEqual(c["avg_hold_days"], 2.0)
         self.assertAlmostEqual(rz["closed_pnl"], 16.78, places=2)
 
     def test_partial_sell_not_in_closed(self):
@@ -60,6 +66,7 @@ class RealizedTests(unittest.TestCase):
         self.assertEqual(len(rz["partial"]), 1)
         self.assertAlmostEqual(rz["partial"][0]["pnl"], 1000.0, places=2)
         self.assertEqual(rz["partial"][0]["remain"], 100)
+        self.assertEqual(rz["partial"][0]["avg_hold_days"], 2.0)
         self.assertAlmostEqual(rz["partial_pnl"], 1000.0, places=2)
 
     def test_average_cost_across_two_buys(self):
@@ -73,12 +80,86 @@ class RealizedTests(unittest.TestCase):
         # 均价 13.0 → 成本 5200，收入 5200，盈亏 0
         self.assertAlmostEqual(c["buy_avg"], 13.0, places=4)
         self.assertAlmostEqual(c["pnl"], 0.0, places=2)
+        self.assertEqual(c["avg_hold_days"], 2.0)
+
+    def test_avg_hold_days_all_buy_sell_pairs(self):
+        """两笔买入、两笔卖出 → 4 个买卖配对的持有天数算术平均。
+
+        12-01→12-05=5，12-01→12-08=8，12-03→12-05=3，12-03→12-08=6，
+        平均 (5+8+3+6)/4 = 5.5 天（不按股数加权）。
+        """
+        for o in (_fill("b1", Side.BUY, 100, 10.0, 0.0, "2026-12-01 10:00:00"),
+                  _fill("b2", Side.BUY, 100, 12.0, 0.0, "2026-12-03 10:00:00"),
+                  _fill("s1", Side.SELL, 100, 11.0, 0.0, "2026-12-05 10:00:00"),
+                  _fill("s2", Side.SELL, 100, 13.0, 0.0, "2026-12-08 10:00:00")):
+            self.store.append(o)
+        c = realized(self.store)["closed"][0]
+        self.assertEqual(c["avg_hold_days"], 5.5)
+
+    def test_summary_last_buy_from_position_then_ledger(self):
+        """最近买入时间优先取持仓 buy_date，老账本缺字段回退订单流。"""
+        self.store.append(_fill("b", Side.BUY, 100, 10.0, 0.0,
+                                "2026-12-01 10:00:00"))
+        acc = Account(initial_cash=1000.0, cash=0.0, positions={
+            "603259": Position(symbol="603259", qty=100, available=100,
+                               cost_price=10.0, last_price=11.0,
+                               buy_date="2026-12-02"),
+        })
+        self.store.save_account(acc)
+        self.assertEqual(summary(self.store)["positions"][0]["last_buy"],
+                         "2026-12-02")
+        acc.positions["603259"].buy_date = None
+        self.store.save_account(acc)
+        self.assertEqual(summary(self.store)["positions"][0]["last_buy"],
+                         "2026-12-01")
 
     def test_no_sell_no_history(self):
         self.store.append(_fill("a", Side.BUY, 100, 10.0, 5.0,
                                 "2026-12-01 10:00:00"))
         rz = realized(self.store)
         self.assertEqual((rz["closed"], rz["partial"]), ([], []))
+
+
+class CurrentHoldingDaysTests(unittest.TestCase):
+    """当前持仓时间：当前持仓周期最早买入日距今天数（自然日含首尾）。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.store = OrderStore(Path(self._tmp.name))
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_rebuy_after_full_close_resets_start(self):
+        """清仓后重新买入按新买入日起算：12-08→12-10 = 3 天。"""
+        for o in (_fill("b1", Side.BUY, 100, 10.0, 0.0, "2026-12-01 10:00:00"),
+                  _fill("s1", Side.SELL, 100, 11.0, 0.0, "2026-12-05 10:00:00"),
+                  _fill("b2", Side.BUY, 100, 12.0, 0.0, "2026-12-08 10:00:00")):
+            self.store.append(o)
+        d = current_holding_days(self.store, as_of=date(2026, 12, 10))
+        self.assertEqual(d["603259"], 3)
+
+    def test_multiple_buys_and_partial_sell_keep_earliest(self):
+        """多次买入取最早，部分卖出不重置：12-01→12-10 = 10 天。"""
+        for o in (_fill("b1", Side.BUY, 100, 10.0, 0.0, "2026-12-01 10:00:00"),
+                  _fill("b2", Side.BUY, 100, 12.0, 0.0, "2026-12-03 10:00:00"),
+                  _fill("s1", Side.SELL, 50, 13.0, 0.0, "2026-12-05 10:00:00")):
+            self.store.append(o)
+        d = current_holding_days(self.store, as_of=date(2026, 12, 10))
+        self.assertEqual(d["603259"], 10)
+
+    def test_summary_exposes_hold_days(self):
+        acc = Account(initial_cash=1000.0, cash=0.0, positions={
+            "603259": Position(symbol="603259", qty=100, available=100,
+                               cost_price=10.0, last_price=11.0,
+                               buy_date="2026-12-07"),
+        })
+        self.store.append(_fill("b", Side.BUY, 100, 10.0, 0.0,
+                                "2026-12-07 10:00:00"))
+        self.store.save_account(acc)
+        pos = summary(self.store)["positions"][0]
+        self.assertEqual(pos["hold_days"],
+                         current_holding_days(self.store)["603259"])
 
 
 if __name__ == "__main__":

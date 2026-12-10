@@ -10,7 +10,7 @@ from datetime import date
 
 import pandas as pd
 
-from sell_rules import (RiskContext, SellConfig, SellDecision, evaluate_risk,
+from domains.risk_exit.api import  (RiskContext, SellConfig, SellDecision, evaluate_risk,
                         signal_sell_mask, trading_days_since)
 
 
