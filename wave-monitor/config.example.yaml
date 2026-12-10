@@ -30,7 +30,7 @@ indicator:
     require_bullish_candle: true
     turnover_threshold_60m: 0.1    # 60 分钟 cross 模式标定值（宁德时代样本）
     turnover_threshold_daily: 0.5  # 日线标定值（%）
-  kdj_score_min: 8                 # KDJ 金叉打分门：分数 < 8 的买点剔除；0 = 关闭
+  kdj_score_min: 0                 # KDJ 金叉打分门：分数 < 阈值 的买点剔除；0 = 关闭（当前已屏蔽）
 
 # KDJ 金叉临近度打分（domains/kdj_score/；买点门阈值在 indicator.kdj_score_min）
 kdj_score:

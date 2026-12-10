@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from datetime import date, datetime, timedelta
 
 from domains.matching.broker import OrderStatus, Side
@@ -164,6 +165,134 @@ def current_holding_days(store: OrderStore | None = None,
         except (ValueError, TypeError):
             continue
         out[sym] = max(as_of.toordinal() - d0 + 1, 1)
+    return out
+
+
+def _filled_orders(store: OrderStore) -> list:
+    """已成交且股数 > 0 的订单，按成交时点排序（与 realized() 同口径）。"""
+    return sorted(
+        (o for o in store.latest_states().values()
+         if o.status == OrderStatus.FILLED and o.filled_qty > 0),
+        key=lambda x: (x.filled_at or x.created_at),
+    )
+
+
+def _daily_realized(orders: list) -> dict[str, dict]:
+    """按卖出成交日汇总已实现盈亏（加权平均成本，与 realized() 一致）。"""
+    book: dict[str, dict] = {}
+    by: dict[str, dict] = {}
+    for o in orders:
+        at = o.filled_at or o.created_at
+        if not at:
+            continue
+        d = at[:10]
+        b = book.setdefault(o.symbol, {"qty": 0, "cost": 0.0})
+        if o.side == Side.BUY:
+            b["qty"] += o.filled_qty
+            b["cost"] += o.notional + o.fee
+            continue
+        if b["qty"] <= 0:          # 无持仓的卖单不参与成本核算
+            continue
+        avg = b["cost"] / b["qty"]
+        sold = min(o.filled_qty, b["qty"])
+        rec = by.setdefault(d, {"pnl": 0.0, "sells": 0})
+        rec["pnl"] += o.notional - o.fee - avg * sold
+        rec["sells"] += 1
+        b["qty"] -= sold
+        b["cost"] -= avg * sold
+        if b["qty"] <= 1e-9:
+            b["qty"], b["cost"] = 0, 0.0
+    return {d: {"pnl": round(v["pnl"], 2), "sells": v["sells"]}
+            for d, v in by.items()}
+
+
+def _daily_holdings(orders: list) -> dict[str, dict[str, int]]:
+    """重放每日结束时的持仓股数；未下单的日期由调用方取最近快照。"""
+    qty: dict[str, int] = {}
+    snap: dict[str, dict[str, int]] = {}
+    for o in orders:
+        at = o.filled_at or o.created_at
+        if not at:
+            continue
+        if o.side == Side.BUY:
+            qty[o.symbol] = qty.get(o.symbol, 0) + o.filled_qty
+        else:
+            qty[o.symbol] = max(0, qty.get(o.symbol, 0) - o.filled_qty)
+        snap[at[:10]] = {s: q for s, q in qty.items() if q > 0}
+    return snap
+
+
+def _daily_float(dates: list[str], holdings: dict[str, dict[str, int]],
+                 closes: dict[str, dict[str, float]],
+                 today_prices: dict[str, float], as_of: date) -> dict[str, float | None]:
+    """逐日持仓股数 ×（当日价 − 昨收）；当日价用 today_prices，历史用缓存 close。"""
+    hold_dates = sorted(holdings)
+    sym_dates = {s: sorted(m) for s, m in closes.items()}
+    today = as_of.isoformat()
+    out: dict[str, float | None] = {}
+    for d in dates:
+        idx = bisect_right(hold_dates, d) - 1
+        snap = holdings[hold_dates[idx]] if idx >= 0 else {}
+        total = 0.0
+        ok = not snap                    # 空仓日浮动为 0，不是数据不足
+        for sym, q in snap.items():
+            if q <= 0:
+                continue
+            series = closes.get(sym) or {}
+            ds = sym_dates.get(sym) or []
+            if not ds:
+                continue
+            if d == today and sym in today_prices:
+                j = bisect_left(ds, d) - 1
+                if j < 0:
+                    continue
+                prev = float(series[ds[j]])
+                cur = float(today_prices[sym])
+            else:
+                if d not in series:
+                    continue
+                j = ds.index(d)
+                if j == 0:
+                    continue
+                prev = float(series[ds[j - 1]])
+                cur = float(series[d])
+            if prev <= 0:
+                continue
+            total += q * (cur - prev)
+            ok = True
+        out[d] = round(total, 2) if ok else None
+    return out
+
+
+def daily_pnl(store: OrderStore | None = None,
+              closes: dict[str, dict[str, float]] | None = None,
+              today_prices: dict[str, float] | None = None,
+              as_of: date | None = None) -> dict[str, dict]:
+    """按日返回已实现盈亏、卖出笔数、持仓浮盈亏与合计。
+
+    closes: {symbol: {date: close}}，来自本地日线缓存；today_prices: {symbol: price}，
+    当日未收盘时用账户 last_price。两者缺失时浮动/合计为 None，不伪造 0。
+    """
+    store = store or OrderStore()
+    as_of = as_of or datetime.now().date()
+    orders = _filled_orders(store)
+    rz = _daily_realized(orders)
+    holdings = _daily_holdings(orders)
+    dates = set(rz) | set(holdings)
+    for m in (closes or {}).values():
+        dates |= set(m)
+    dates.add(as_of.isoformat())
+    fl = _daily_float(sorted(dates), holdings, closes or {},
+                      today_prices or {}, as_of)
+    out: dict[str, dict] = {}
+    for d in sorted(dates):
+        r = rz.get(d, {"pnl": 0.0, "sells": 0})
+        f = fl.get(d)
+        out[d] = {
+            "realized": r["pnl"], "sells": r["sells"],
+            "float": f,
+            "total": round(r["pnl"] + f, 2) if f is not None else None,
+        }
     return out
 
 

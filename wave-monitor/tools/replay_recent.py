@@ -271,12 +271,44 @@ def price_at(frames: dict, symbol: str, slot_ts: str) -> float:
     return float(prev.iloc[-1]["close"])
 
 
+def guard_clean_state(store: OrderStore) -> list[str]:
+    """正式重放前的防污染检查：返回仍非空、会被 append 写脏的文件列表。
+
+    背景（2026-12-10 实测事故）：本脚本用 append 模式写 paper_orders.jsonl
+    与 scan_history.jsonl，而账本 cash 每次重放都从 0 重置覆盖。调用方若跳过
+    reset 直接重放，同一批订单会被重复追加（当时 167 行中 81 组 idem_key 重复），
+    导致「历史已实现」（读流水）与「总盈亏」（读账本）对不上。
+    dry 模式用临时账本，不调用本函数。
+    """
+    dirty: list[str] = []
+    for path, label in ((store.orders_path, "订单流水"),
+                        (scan_log.HISTORY, "扫描历史")):
+        try:
+            if path.exists() and path.stat().st_size > 0:
+                n = sum(1 for ln in path.read_text(encoding="utf-8").splitlines()
+                        if ln.strip())
+                dirty.append(f"{label} {path.name}（{n} 行）")
+        except OSError:
+            dirty.append(f"{label} {path.name}（读取失败）")
+    return dirty
+
+
 def replay(cfg: dict, signals: list[dict], frames: dict, logger: logging.Logger,
            dry: bool = False, store: OrderStore | None = None,
            start: str = "", end: str = "") -> dict:
     trader_cfg = cfg.get("trade") or {}
     # dry 用临时目录的账本，彻底不碰真实 data/paper_*.json(l)；"不用落盘"由此保证
     store = store or OrderStore()
+    # ★ 防污染双保险（2026-12-10）：即使调用方绕过 main()，直接调 replay(dry=False)
+    #   也不允许在非空流水上 append。main() 里另有更友好的前置拦截。
+    if not dry:
+        dirty = guard_clean_state(store)
+        if dirty:
+            raise RuntimeError(
+                "正式重放拒绝执行：以下文件非空，直接重放会 append 污染订单流水 → "
+                + "；".join(dirty)
+                + "。请先走清零流程（备份→reset→重放）。"
+            )
     # ★ 现金口径（2026-12-10 用户明确）：本金从 0 开始，不是 10 万。
     #   - 买入不做资金校验，cash 允许为负（不足即"补现金"，补多少不限）；
     #   - 卖出回笼的现金用于后续买入；
@@ -731,6 +763,24 @@ def main() -> int:
     ap.add_argument("--dry", action="store_true", help="只打印，不写账本/看板")
     ap.add_argument("--config", default=str(PROJECT_DIR / "config.yaml"))
     args = ap.parse_args()
+
+    # ★ 正式重放前置保护（2026-12-10）：必须在干净流水上开始。
+    #   历史事故：直接跑本脚本跳过 reset，append 把订单流水写脏（81 组重复），
+    #   账本却每次从 0 覆盖 → 看板两个盈亏对不上。dry 用临时账本，不受影响。
+    if not args.dry:
+        dirty = guard_clean_state(OrderStore())
+        if dirty:
+            script = (Path.home() / ".workbuddy/skills/wave-monitor-reset-replay"
+                      / "scripts/run_reset_replay.sh")
+            print("✗ 正式重放拒绝执行：以下文件非空，直接重放会 append 污染订单流水：")
+            for d in dirty:
+                print(f"    - {d}")
+            print("请先走清零流程（自动备份 → reset → 重放 → 刷看板 → 推送）：")
+            print(f"  bash {script} {args.start} {args.end} --yes")
+            print("或手动：")
+            print("  .venv/bin/python tools/reset_paper.py --keep __NONE__ --yes")
+            print("  : > logs/scan_history.jsonl")
+            return 2
 
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")

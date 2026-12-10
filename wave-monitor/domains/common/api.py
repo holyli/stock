@@ -24,7 +24,7 @@ from domains.common.utils import (
 from domains.common.state_store import StateStore
 from domains.common.scan_lock import ScanLock
 from domains.common.paper_report import (
-    current_holding_days, flows, realized, summary,
+    current_holding_days, daily_pnl, flows, realized, summary,
 )
 
 __all__ = [
@@ -51,4 +51,5 @@ __all__ = [
     "realized",
     "summary",
     "current_holding_days",
+    "daily_pnl",
 ]

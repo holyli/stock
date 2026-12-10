@@ -19,7 +19,7 @@ from domains.matching.api import (  # noqa: E402
 )
 from domains.order_exec.api import OrderStore  # noqa: E402
 from domains.common.api import (  # noqa: E402
-    current_holding_days, realized, summary,
+    current_holding_days, daily_pnl, realized, summary,
 )
 
 
@@ -160,6 +160,62 @@ class CurrentHoldingDaysTests(unittest.TestCase):
         pos = summary(self.store)["positions"][0]
         self.assertEqual(pos["hold_days"],
                          current_holding_days(self.store)["603259"])
+
+
+class DailyPnlTests(unittest.TestCase):
+    """每日双口径盈亏：已实现（订单流）+ 浮动（持仓 × 当日价差）。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.store = OrderStore(Path(self._tmp.name))
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_daily_realized_and_float(self):
+        """12-02 部分卖出；历史日与当日分别用 close / last_price。"""
+        for o in (_fill("b1", Side.BUY, 100, 10.0, 0.0, "2026-12-01 10:00:00"),
+                  _fill("s1", Side.SELL, 50, 11.0, 0.0, "2026-12-02 10:00:00"),
+                  _fill("b2", Side.BUY, 50, 12.0, 0.0, "2026-12-03 10:00:00")):
+            self.store.append(o)
+        closes = {"603259": {
+            "2026-11-30": 9.5, "2026-12-01": 10.0,
+            "2026-12-02": 11.0, "2026-12-03": 12.0,
+        }}
+        d = daily_pnl(self.store, closes=closes,
+                      today_prices={"603259": 12.0},
+                      as_of=date(2026, 12, 3))
+        # 无持仓日浮动为 0；12-01 持仓 100 × (10.0−9.5)
+        self.assertEqual(d["2026-11-30"]["float"], 0.0)
+        self.assertEqual(d["2026-12-01"]["float"], 50.0)
+        # 12-02 卖出 50@11 − 成本 10×50 = 50；余仓 50 × (11.0−10.0) = 50
+        self.assertEqual(d["2026-12-02"]["realized"], 50.0)
+        self.assertEqual(d["2026-12-02"]["sells"], 1)
+        self.assertEqual(d["2026-12-02"]["float"], 50.0)
+        self.assertEqual(d["2026-12-02"]["total"], 100.0)
+        # 12-03 当日价用 last_price 12.0，昨收 11.0，持仓 100 股
+        self.assertEqual(d["2026-12-03"]["sells"], 0)
+        self.assertEqual(d["2026-12-03"]["float"], 100.0)
+        self.assertEqual(d["2026-12-03"]["total"], 100.0)
+
+    def test_daily_realized_matches_realized_total(self):
+        """按日已实现合计与 realized() 逐位一致。"""
+        self.store.append(_fill("b", Side.BUY, 100, 10.0, 0.0,
+                                "2026-12-01 10:00:00"))
+        self.store.append(_fill("s", Side.SELL, 100, 11.0, 0.0,
+                                "2026-12-02 10:00:00"))
+        d = daily_pnl(self.store, as_of=date(2026, 12, 2))
+        self.assertAlmostEqual(d["2026-12-02"]["realized"],
+                               realized(self.store)["closed"][0]["pnl"], places=2)
+
+    def test_missing_price_marks_data_insufficient(self):
+        """没有日线价时不伪造 0，浮动与合计返回 None。"""
+        self.store.append(_fill("b", Side.BUY, 100, 10.0, 0.0,
+                                "2026-12-01 10:00:00"))
+        d = daily_pnl(self.store, closes={}, today_prices={},
+                      as_of=date(2026, 12, 1))
+        self.assertIsNone(d["2026-12-01"]["float"])
+        self.assertIsNone(d["2026-12-01"]["total"])
 
 
 if __name__ == "__main__":

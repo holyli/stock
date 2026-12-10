@@ -618,6 +618,26 @@ def render_board() -> Path:
     history_block = _history_block(trade_data)
     pending_line = _pending_line(_live_pending())
 
+    # 每个交易日详情的双口径盈亏：已实现从订单流重放；浮盈亏用本地日线缓存
+    # 的收盘价（当日用账户 last_price），全程只读、不请求行情接口。
+    try:
+        from domains.common.api import daily_pnl
+        from domains.data_feed.api import KlineCache
+        cache = KlineCache()
+        closes: dict[str, dict[str, float]] = {}
+        for sym in _name_map():
+            df = cache.load(sym, "daily")
+            if df is None or df.empty:
+                continue
+            closes[sym] = {str(t.date()): float(c)
+                           for t, c in zip(df["time"], df["close"])}
+        today_prices = {str(p["symbol"]): float(p["price"])
+                        for p in (trade_data or {}).get("positions", [])
+                        if p.get("price")}
+        day_pnl = daily_pnl(closes=closes, today_prices=today_prices)
+    except Exception:  # noqa: BLE001 - 看板不能因统计缺失而崩
+        day_pnl = {}
+
     # 账本成交流（补挂/风控/手动等不经 scan_history 的成交）按成交日分组。
     # 为每笔成交生成独立伪轮次，使其在看板「逐轮事件」里显示成独立成交流
     # （2026-12-09 用户要求）；与 scan_history 自带 fills 按 (symbol, at) 去重。
@@ -672,7 +692,23 @@ def render_board() -> Path:
         # 重新计算命中数（撤单信号移到了最晚轮次，但总数不变）
         hits_day = sum(1 for r in runs for i in (r.get("items") or []) if i.get("signal"))
 
-        meta = []
+        pn = day_pnl.get(d) or {}
+        sells = int(pn.get("sells") or 0)
+        if sells:
+            rv = float(pn.get("realized") or 0.0)
+            rcls = "up" if rv > 0 else ("down" if rv < 0 else "flat")
+            realized_txt = (f'已实现 <b class="{rcls}">{rv:+,.2f}</b>'
+                            f'（{sells} 笔卖出）')
+        else:
+            realized_txt = '已实现 <span class="dim">—（0 笔卖出）</span>'
+        fv, tv = pn.get("float"), pn.get("total")
+        if fv is None or tv is None:
+            total_txt = '<span class="dim">当日合计 —</span>'
+        else:
+            tcls = "up" if tv > 0 else ("down" if tv < 0 else "flat")
+            total_txt = f'当日合计 <b class="{tcls}">{tv:+,.2f}</b>'
+
+        meta = [realized_txt + ' · ' + total_txt]
         if hits_day:
             meta.append(f"命中 {hits_day} 条")
         if lim_runs:
