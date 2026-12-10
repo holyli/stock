@@ -31,6 +31,23 @@ indicator:
     turnover_threshold_60m: 0.1    # 60 分钟 cross 模式标定值（宁德时代样本）
     turnover_threshold_daily: 0.5  # 日线标定值（%）
 
+# KDJ 金叉临近度打分（domains/kdj_score/，当前未接入买点过滤）
+kdj_score:
+  n: 9
+  m1: 3
+  m2: 3
+  near_band: 3.0        # |K-D| <= 3 且 K 连续上行 → 即将金叉
+  rise_bars: 2
+  wide_gap: 12.0
+  far_sep: 10.0
+  by_period:
+    m60:
+      fresh_bars: 2
+      far_bars: 8
+    daily:
+      fresh_bars: 1
+      far_bars: 5
+
 periods:
   # 两个周期彻底分离：60 分钟按盘中时点跑，日线 18:30 单独跑一次，互不代取行情
   m60:

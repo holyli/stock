@@ -69,6 +69,23 @@ indicator:
     turnover_threshold_60m: 0.1   # 60 分钟 cross 模式标定值（关闭二买后需降低阈值才能保留买点）
     turnover_threshold_daily: 0.5 # 日线随 rho 一起标定；1.5%~2% 会漏掉多数买点
 
+# KDJ 金叉临近度打分（domains/kdj_score/，当前未接入买点过滤）
+kdj_score:
+  n: 9                  # KDJ 参数，须与 signals 的 kdj_series 一致
+  m1: 3
+  m2: 3
+  near_band: 3.0        # |K-D| <= 3 且 K 连续上行 → 即将金叉
+  rise_bars: 2          # K 连续上行根数（含当根）
+  wide_gap: 12.0        # 金叉后 K-D 超过 12 → 刚过档扣 2 分
+  far_sep: 10.0         # 远离档按 |K-D|/far_sep 计扣分
+  by_period:            # 只有根数门槛按周期区分；点数阈值跨周期共用
+    m60:
+      fresh_bars: 2     # 金叉后 0~2 根算「刚过」：+10/+8/+6
+      far_bars: 8       # 超过 8 根算「远离金叉形态」
+    daily:
+      fresh_bars: 1
+      far_bars: 5
+
 periods:
   # 日线与 60 分钟彻底分离；定时全部优先 WorkBuddy automation 驱动， 3分钟后用launchd兜底
   #   60 分钟：交易日 10:45 / 11:45 / 14:15 / 16:45
