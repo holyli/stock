@@ -7,6 +7,7 @@ from domains.matching.fill_rules import (
     judge_fill,
     judge_fill_timed,
     sell_limit,
+    sell_limit_backfill,
     session_close,
     within_session,
 )
@@ -33,6 +34,7 @@ __all__ = [
     "judge_fill",
     "judge_fill_timed",
     "sell_limit",
+    "sell_limit_backfill",
     "session_close",
     "within_session",
     "run_matcher",

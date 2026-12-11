@@ -37,8 +37,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from domains.matching.api import   Account, Fill, Order, OrderStatus, Side  # noqa: E402
 from domains.matching.broker.paper import PaperBroker  # noqa: E402
-from domains.matching.api import  (buy_limit, sell_limit, judge_fill,
-                        judge_fill_timed, within_session)  # noqa: E402
+from domains.matching.api import  (buy_limit, sell_limit, sell_limit_backfill,
+                        judge_fill, judge_fill_timed, within_session)  # noqa: E402
 from domains.matching.fill_rules import session_close  # noqa: E402
 from domains.data_feed.api import   KlineCache  # noqa: E402
 from main import calculate  # noqa: E402
@@ -295,7 +295,12 @@ def guard_clean_state(store: OrderStore) -> list[str]:
 
 def replay(cfg: dict, signals: list[dict], frames: dict, logger: logging.Logger,
            dry: bool = False, store: OrderStore | None = None,
-           start: str = "", end: str = "") -> dict:
+           start: str = "", end: str = "",
+           backfill_close_round_m60_buy: bool = False) -> dict:
+    # backfill_close_round_m60_buy：仅用于**反事实测算**（2026-12-11 用户）。
+    #   默认 False = 现行口径（m60 收盘轮买点次日不补单、直接不成交）。
+    #   True 时让 m60 收盘轮买点走「日线买点次日补单」同构路径，其余一律不变。
+    #   正常重放/正式重放绝不传 True，故此参数不影响任何生产行为。
     trader_cfg = cfg.get("trade") or {}
     # dry 用临时目录的账本，彻底不碰真实 data/paper_*.json(l)；"不用落盘"由此保证
     store = store or OrderStore()
@@ -534,15 +539,56 @@ def replay(cfg: dict, signals: list[dict], frames: dict, logger: logging.Logger,
                                 f"成交 @ {fill_price:.2f}")
                 add_fill(order, fill_at, slot_ts)
             elif is_close_round_m60(sig, market):
-                # ★ 收盘轮 m60 买点（A股15:00/港股16:00收线）：实盘 16:45 才扫描，
-                #   早已过下单时段→写 pending；次日 backfill 明确跳过 m60 BUY→不成交。
-                #   故重放当日不下单、次日也不补，直接丢弃（2026-12-10 用户口径）。
-                recv["status"] = "收盘轮买点·不成交"
-                recv["note"] = (f"{CLOSE_ROUND_BAR[market]} 收线的 m60 买点在实盘由 16:45 "
-                                "收盘轮扫描（已过下单时段）；m60 买点次日不补单→不成交")
-                decisions.append(recv)
-                by_slot.setdefault(slot_ts, []).append(recv)
-                continue
+                if not backfill_close_round_m60_buy:
+                    # ★ 收盘轮 m60 买点（A股15:00/港股16:00收线）：实盘 16:45 才扫描，
+                    #   早已过下单时段→写 pending；次日 backfill 明确跳过 m60 BUY→不成交。
+                    #   故重放当日不下单、次日也不补，直接丢弃（2026-12-10 用户口径）。
+                    recv["status"] = "收盘轮买点·不成交"
+                    recv["note"] = (f"{CLOSE_ROUND_BAR[market]} 收线的 m60 买点在实盘由 16:45 "
+                                    "收盘轮扫描（已过下单时段）；m60 买点次日不补单→不成交")
+                    decisions.append(recv)
+                    by_slot.setdefault(slot_ts, []).append(recv)
+                    continue
+                # ★ 反事实测算（2026-12-11 用户）：m60 收盘轮买点次日也补单。
+                #   与日线买点同构：限价用次日开盘价，成交判定用次日盘中最低。
+                nb = sig.get("next_bar")
+                next_day = sig.get("next_day")
+                if nb is None or next_day is None:
+                    recv["status"] = "待次日补单（无次日数据）"
+                    recv["note"] = "收盘轮 m60 买点补单，但窗口内无次日K线，无法补单"
+                    decisions.append(recv)
+                    by_slot.setdefault(slot_ts, []).append(recv)
+                    continue
+                n_open, n_low = nb["open"], nb["low"]
+                limit = buy_limit(n_open, price, price, cfg, market)
+                recv["limit"] = limit
+                if n_low > limit:
+                    recv["status"] = f"次日补单未成交（次日最低 {n_low:.2f} > 限价 {limit:.2f}）"
+                    recv["note"] = (f"收盘轮 m60 买点，次日 {next_day} 补单，"
+                                    f"但当日最低 {n_low:.2f} 未回落到限价 {limit:.2f}，不成交")
+                    decisions.append(recv)
+                    by_slot.setdefault(slot_ts, []).append(recv)
+                    continue
+                fill_price = min(n_open, limit)
+                qty = buy_qty(lot, min_amt, fill_price)
+                fill_at = f"{next_day} 09:35:00"
+                order = Order(order_id="", symbol=code, side=Side.BUY, qty=qty,
+                              limit_price=limit, created_at=fill_at,
+                              bar_time=sig["bar_time"], period=sig["period"],
+                              signal_price=price,
+                              idem_key=f"{code}|{sig['period']}|{sig['bar_time']}|BUY",
+                              note="回放·收盘轮m60买点次日补单·盘中触及")
+                broker.submit(order)
+                fee = broker._fee(Side.BUY, fill_price * qty, code)
+                broker.apply_fill(order, Fill(True, price=fill_price, fee=fee),
+                                  filled_at=fill_at)
+                store.append(order)
+                recv["status"] = "买入成交·次日补单"
+                recv["close"] = fill_price
+                recv["note"] = (f"收盘轮 m60 买点，次日 {next_day} 补单，"
+                                f"盘中最低 {n_low:.2f} 触及限价 {limit:.2f}，"
+                                f"成交 @ {fill_price:.2f}")
+                add_fill(order, fill_at, slot_ts)
             else:
                 # m60 买点：盘中信号 → 当日后续 K 线撮合
                 qty = buy_qty(lot, min_amt, price)
@@ -613,7 +659,14 @@ def replay(cfg: dict, signals: list[dict], frames: dict, logger: logging.Logger,
                     decisions.append(recv)
                     by_slot.setdefault(slot_ts, []).append(recv)
                     continue
-                s_limit = sell_limit(n_open, price, cfg, market)
+                if sig["period"] == "m60":
+                    # ★ 收盘轮 m60 卖点次日补单：后续不会再补单，挂单价按补单
+                    #   当下实时价(n_open≈9:35)下浮 limit_pct，不受信号价下浮1%限制
+                    #   （2026-12-10 用户口径，对齐实盘 refill_cancelled_sells）。
+                    s_limit = sell_limit_backfill(n_open, cfg, market)
+                else:
+                    # 日线卖点补单逻辑不变（仍用当日 sell_limit 口径）
+                    s_limit = sell_limit(n_open, price, cfg, market)
                 recv["limit"] = s_limit
                 fill_at = f"{next_day} 09:35:00"
             else:
@@ -657,6 +710,13 @@ def replay(cfg: dict, signals: list[dict], frames: dict, logger: logging.Logger,
                 decisions.append(recv)
                 by_slot.setdefault(slot_ts, []).append(recv)
                 continue
+            if sig["period"] == "m60":
+                # ★ 盘中 m60 当日未触及→次日补单：当日限价用的是信号价口径，
+                #   补单须按 n_open 重算为「不受下浮1%限制」的挂单价
+                #   （后续不会再补单；收盘轮 m60 在上方已设同值，这里重算幂等）。
+                #   daily 卖点补单逻辑不变，仍沿用上方 sell_limit(n_open, price)。
+                s_limit = sell_limit_backfill(n_open, cfg, market)
+                recv["limit"] = s_limit
             if n_high < s_limit:
                 # 次日盘中最高都没到限价 → 补单不成交，保持挂单中
                 recv["status"] = "挂单中·次日补单未成交"

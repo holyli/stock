@@ -22,7 +22,7 @@ import pandas as pd
 from domains.matching.broker import Fill, Order, OrderStatus, Side
 from domains.notify.notifier import Notifier
 from domains.matching.broker.paper import PaperBroker
-from domains.matching.fill_rules import buy_limit, sell_limit
+from domains.matching.fill_rules import buy_limit, sell_limit, sell_limit_backfill
 from domains.order_exec.order_store import OrderStore
 from domains.order_exec.pending_signals import PendingSignals
 from domains.risk_exit.sell_rules import (RiskContext, SellConfig, evaluate_risk,
@@ -349,9 +349,15 @@ class TradeEngine:
         # 实时价：一轮扫描只请求一次，挂单价与股数都用它
         live = self._live_prices({symbol}).get(symbol) or close
 
-        # 卖单挂单价 = 下浮限价（与重放共用 fill_rules.sell_limit，2026-12-09）
-        # max(实时价×(1-limit_pct), 信号价×(1-max_slip))
-        limit = sell_limit(live, close, self.cfg, market_of(symbol))
+        # 卖单挂单价：
+        # - 当日卖单：下浮限价 max(实时价×(1-limit_pct), 信号价×(1-max_slip))，逻辑不变。
+        # - m60 补单（bypass_window，后续不会再补单）：按实时价下浮 limit_pct，
+        #   不受信号价下浮 1% 限制（2026-12-10 用户口径，与重放 refill_cancelled_sells 一致）。
+        #   daily 补单仍用当日口径、不变。
+        if bypass_window and period == "m60":
+            limit = sell_limit_backfill(live, self.cfg, market_of(symbol))
+        else:
+            limit = sell_limit(live, close, self.cfg, market_of(symbol))
 
         order = Order(
             order_id="",

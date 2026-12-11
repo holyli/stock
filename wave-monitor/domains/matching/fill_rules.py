@@ -74,12 +74,34 @@ def buy_limit(live: float, signal_price: float, prev_close: float,
 
 def sell_limit(live: float, signal_price: float, cfg: dict,
                market: str = "cn") -> float:
-    """卖单限价：max(实时价×(1-limit_pct), 信号价×(1-max_slip))，港3位/A2位。"""
+    """当日卖单限价：max(实时价×(1-limit_pct), 信号价×(1-max_slip))，港3位/A2位。
+
+    ★ 只用于「当日卖单」。次日补单（尤其 m60）不得用本函数：信号价×(1-max_slip)
+      会形成下浮 1% 的下限，补单时旧信号价往往高于次日实时价，导致限价虚高、
+      次日盘中根本触及不到（2026-12-10 赣锋锂业 002460 案例）。
+    """
     order_cfg = (cfg.get("trade") or {}).get("order") or cfg.get("order") or {}
     limit_pct = float(order_cfg.get("limit_pct", 0.002))
     max_slip = float(order_cfg.get("max_slip_pct", 0.01))
     limit = max(live * (1 - limit_pct), signal_price * (1 - max_slip))
     return round(limit, 3 if market == "hk" else 2)
+
+
+def sell_limit_backfill(live: float, cfg: dict, market: str = "cn") -> float:
+    """次日补单卖单限价：实时价×(1-limit_pct)，**不受信号价下浮 1% 限制**。
+
+    背景（2026-12-10 用户口径）：
+    - m60 卖点补单是最后一次机会（后续不会再补单），若还按 sell_limit 的
+      「信号价×(1-max_slip)」兜底，旧信号价高于次日实时价时挂单价虚高、
+      次日盘中触及不到，等于白白放弃卖出（002460：信号 33.34→限价 33.01，
+      次日开盘 32.63/最高 32.93，永远差 0.08 不成交）。
+    - 故补单限价只按补单当下实时价（重放=次日首根 K 线开盘价，≈9:35）下浮
+      limit_pct；这条口径与实盘 trade_engine.refill_cancelled_sells 完全一致。
+    - 当日卖单、日线补单仍走 sell_limit，逻辑不变。
+    """
+    order_cfg = (cfg.get("trade") or {}).get("order") or cfg.get("order") or {}
+    limit_pct = float(order_cfg.get("limit_pct", 0.002))
+    return round(live * (1 - limit_pct), 3 if market == "hk" else 2)
 
 
 def judge_fill_timed(side: str, signal_price: float, limit: float,
