@@ -113,3 +113,10 @@
 - **否决**：① 在 `compute_indicators` 内部直接算分（IO + 反向依赖）；② 搬走 D>36 硬门（A-015 已否决，本次仍不动）；③ 同步全部历史 tools（`wave_ma7_eval`/`calibrate`/`compare_chart` 保持旧口径，默认门关闭）。
 - **影响**：缓存实测买点 164 → 116（m60 60→36、daily 104→80，砍 29.3%）；保留买点几乎全是 `just_golden`（115/116），阈值 8 实际等价于「金叉后 m60≤2 根 / daily≤1 根，或即将金叉且 |K−D|≲1.9」。`signal_shift=-1` 复盘时过滤仍在平移前，与 D36 同相位。
 - **验收**：新增 9 例，全量 280 tests OK（基线 271）；门关与改前实现 60 个缓存逐位 0 差异；门开剔除的 48 个分数全部 < 8；`py_compile` / import / `backtest_filter --list` 与实跑冒烟通过；config 非注释行 diff 仅新增 `kdj_score_min: 8`。
+
+### A-017 调度层 shell 脚本也从域公共接口导入（2026-12-11）
+- **背景**：`wake_guard.sh` 内嵌 Python 在域重构后仍 `from utils import trading_day_status`，模块已移动，交易日判定恒失败。
+- **决定**：改用 `from domains.common.api import trading_day_status`，与 `main.py` 同源；不改为 `domains.common.utils` 实现文件。
+- **理由**：`api.py` 是 common 域稳定契约，后续内部移动不会再打断调度脚本；实测干净解释器导入成功且三态返回正常。
+- **否决**：直接改回 `domains.common.utils`（绕过契约，重演本次故障）；把判定逻辑复制进 shell（会与 `main.py` 口径分叉）。
+- **验收**：`tests/test_wake_guard.py` 3 例 + 全量 300 tests OK；两分支桩测 2/2 通过。

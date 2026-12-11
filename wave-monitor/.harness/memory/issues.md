@@ -22,6 +22,7 @@
 | 16 | 30 只全池分层买点 +8%，但原 17 只净收缩 6.1% | 优化器约束的是全池买点数，跨标的补贴掩盖了老标的被 B 档砍掉 35% 买点 | 按子集单独复核后把宁德/寒武纪/阅文改回 C。**已失效**：MACD 分类 2026-12-09 整体移除 |
 
 | 17 | 四条退出规则与旧 6%/4% 并存会争用 `symbol|RISK|date` | 同一天先触发者挡住后续重挂 | 选「替换并统一」；且**幂等键不加 source 后缀**——否则首轮 stop 挂单、次轮变 trail 会绕过同一槽产生两张卖单，见 `decisions.md` A-011 |
+| 18 | 10:45 的 m60 轮次延到 10:58 才跑，`logs/awake.out.log` 把交易日误判为「非交易日，不保活」 | 2026-12-09 域重构把 `utils.py` 移进 `domains/common/`，`wake_guard.sh:29` 仍 `from utils import trading_day_status` → ModuleNotFoundError → 恒走 else 分支、caffeinate 从未启动，机器可睡眠 | 定位：`bash -x wake_guard.sh` 或直接执行其 heredoc 得到 ModuleNotFoundError；修复：改从 `domains.common.api` 导入（A-017），`tests/test_wake_guard.py` 3 例。防复发：脚本内嵌 Python 也纳入单测；迁移/移动模块后 grep 全仓旧路径（`grep -rn "from utils import" --include=*.sh .`） |
 
 ## 排查起手式
 

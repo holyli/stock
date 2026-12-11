@@ -26,7 +26,7 @@ stamp() { date "+%Y-%m-%d %H:%M:%S"; }
 if "$PY" - "$PROJ" <<'EOF'
 import sys
 sys.path.insert(0, sys.argv[1])
-from utils import trading_day_status
+from domains.common.api import trading_day_status
 st = trading_day_status()
 print(f'{st["date"]} 交易日检查：A股={st["cn"]} 港股={st["hk"]} → {"扫描" if st["any"] else "休市"}')
 sys.exit(0 if st["any"] else 1)
