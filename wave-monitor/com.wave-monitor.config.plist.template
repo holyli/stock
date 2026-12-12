@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.wave-monitor.config</string>
+    <!-- 配置中心本地 HTTP 服务（127.0.0.1:8765），常驻自启、崩溃重启。
+         启动前校验口令哈希（~/.env 的 CONFIG_WEB_PASSWORD_HASH），未设置则拒绝启动。
+         装载：launchctl bootstrap gui/$UID ~/Library/LaunchAgents/com.wave-monitor.config.plist
+         卸载：launchctl bootout gui/$UID/com.wave-monitor.config
+         注意：需先运行带 set-password 参数的 server 命令设置口令。 -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>__PYTHON__</string>
+        <string>-m</string>
+        <string>domains.config.server</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>__PROJECT_DIR__</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>LowPriorityIO</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>__PROJECT_DIR__/logs/launchd.config.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>__PROJECT_DIR__/logs/launchd.config.err.log</string>
+</dict>
+</plist>

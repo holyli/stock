@@ -64,6 +64,14 @@ td.code{font-family:ui-monospace,Menlo,monospace;font-size:12px;color:var(--dim)
 .vlist li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid #f0f1f3}
 .vlist .t{color:var(--dim);font-size:12px}
 .empty{color:var(--dim);font-size:13px;padding:18px 0;text-align:center}
+.login{position:fixed;inset:0;background:var(--bg);display:none;align-items:center;justify-content:center;z-index:40}
+.login.show{display:flex}
+.login .box{background:var(--card);border:1px solid var(--line);border-radius:14px;width:min(380px,92vw);padding:28px 30px}
+.login h2{margin:0 0 4px;font-size:18px}
+.login p{margin:0 0 20px;color:var(--dim);font-size:12.5px}
+.login input{width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:8px;font:inherit;font-size:14px;margin-bottom:12px}
+.login button{width:100%;padding:9px;font-size:14px}
+.login .err{color:var(--red);font-size:12.5px;min-height:18px;margin-bottom:6px}
 </style>
 </head>
 <body>
@@ -74,6 +82,7 @@ td.code{font-family:ui-monospace,Menlo,monospace;font-size:12px;color:var(--dim)
       <button id="btn-history">历史版本</button>
       <button id="btn-reset">撤销改动</button>
       <button id="btn-preview" class="primary">预览 diff · 保存</button>
+      <button id="btn-logout">退出</button>
     </div>
   </div>
   <div class="bar" id="bar"></div>
@@ -82,6 +91,14 @@ td.code{font-family:ui-monospace,Menlo,monospace;font-size:12px;color:var(--dim)
     <div class="panel" id="panel"><div class="empty">加载中…</div></div>
   </div>
 </div>
+
+<div class="login" id="login"><div class="box">
+  <h2>配置中心</h2>
+  <p>请输入访问口令</p>
+  <input type="password" id="login-pwd" placeholder="口令" autocomplete="current-password">
+  <div class="err" id="login-err"></div>
+  <button id="login-btn" class="primary">登录</button>
+</div></div>
 
 <div class="modal" id="modal"><div class="box">
   <h3 id="modal-title">预览改动</h3>
@@ -96,11 +113,39 @@ td.code{font-family:ui-monospace,Menlo,monospace;font-size:12px;color:var(--dim)
 const $=s=>document.querySelector(s);
 let schema=null, currentGroup=null, pending={};   // pending: {groupId: {key: value}}
 let dragId=null;
+let csrfToken=null;   // 登录后由 /api/login 返回
+
+function showLogin(msg){
+  csrfToken=null; schema=null;
+  $('#login').classList.add('show');
+  if(msg){$('#login-err').textContent=msg;}
+}
+function hideLogin(){$('#login').classList.remove('show');$('#login-err').textContent='';}
 
 async function api(path, opt){
-  const r=await fetch(path,opt); const j=await r.json().catch(()=>({}));
+  opt=opt||{};
+  opt.headers=opt.headers||{};
+  if(csrfToken && opt.method && opt.method!=='GET') opt.headers['X-CSRF-Token']=csrfToken;
+  const r=await fetch(path,opt);
+  if(r.status===401){showLogin('会话已失效，请重新登录');throw new Error('未登录');}
+  const j=await r.json().catch(()=>({}));
   if(!j.ok && j.error) throw new Error(j.error);
   return j;
+}
+
+async function doLogin(){
+  const pwd=$('#login-pwd').value;
+  if(!pwd){$('#login-err').textContent='请输入口令';return;}
+  $('#login-btn').disabled=true;
+  try{
+    const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({password:pwd})});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok||!j.ok){$('#login-err').textContent=j.error||'登录失败';return;}
+    csrfToken=j.csrf_token; hideLogin(); $('#login-pwd').value='';
+    await boot();
+  }catch(e){$('#login-err').textContent='登录失败: '+e.message;}
+  finally{$('#login-btn').disabled=false;}
 }
 
 function esc(s){const d=document.createElement('div');d.textContent=String(s);return d.innerHTML;}
@@ -286,13 +331,24 @@ $('#btn-history').onclick=async()=>{
   }catch(e){alert('读取版本失败: '+e.message);}
 };
 
-(async()=>{
+async function boot(){
   try{
     const r=await api('/api/config');
     schema=r.schema;currentGroup=schema.nav[0];
-    renderNav();renderPanel();
-  }catch(e){$('#panel').innerHTML='<div class="empty">加载失败: '+esc(e.message)+'</div>';}
-})();
+    hideLogin();renderNav();renderPanel();
+  }catch(e){
+    if(e.message!=='未登录') $('#panel').innerHTML='<div class="empty">加载失败: '+esc(e.message)+'</div>';
+  }
+}
+
+$('#login-btn').onclick=doLogin;
+$('#login-pwd').addEventListener('keydown',e=>{if(e.key==='Enter')doLogin();});
+$('#btn-logout').onclick=async()=>{
+  try{await api('/api/logout',{method:'POST'});}catch(e){}
+  showLogin();$('#panel').innerHTML='<div class="empty">已退出</div>';
+};
+
+boot();  // 未登录时 api() 会抛「未登录」并显示登录框
 </script>
 </body>
 </html>

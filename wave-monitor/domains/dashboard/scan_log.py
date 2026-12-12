@@ -18,6 +18,8 @@ from domains.common.utils import sh_now, trading_day_status
 
 PROJECT_DIR = Path(__file__).resolve().parents[2]  # 项目根（utils 在 domains/common/ 下）
 HISTORY = PROJECT_DIR / "logs" / "scan_history.jsonl"
+# 看板「设置」按钮跳转地址；cloudflared 固定域名确定后改这一处即可（2026-12-12）
+SETTINGS_URL = "http://127.0.0.1:8765/"
 BOARD = PROJECT_DIR / "output" / "扫描看板.html"
 KEEP_DAYS = 30         # 看板最多展示最近 30 天（约一个月）有数据的记录
 MAX_LINES = 800        # JSONL 超过这个行数时截断重写，避免无限增长
@@ -665,7 +667,6 @@ def render_board() -> Path:
     trade_data = _trade_data()
     trade_bar = _trade_bar(trade_data)
     positions_block = _positions_block(trade_data)
-    observe_block = _observe_block(closes)
     history_block = _history_block(trade_data)
     pending_line = _pending_line(_live_pending())
 
@@ -688,6 +689,9 @@ def render_board() -> Path:
         day_pnl = daily_pnl(closes=closes, today_prices=today_prices)
     except Exception:  # noqa: BLE001 - 看板不能因统计缺失而崩
         day_pnl = {}
+
+    # 仅观察标的区：用上面同一份日线缓存算涨跌，零新增请求（2026-12-12）
+    observe_block = _observe_block(closes)
 
     # 账本成交流（补挂/风控/手动等不经 scan_history 的成交）按成交日分组。
     # 为每笔成交生成独立伪轮次，使其在看板「逐轮事件」里显示成独立成交流
@@ -787,6 +791,10 @@ body{{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 -apple-system
 .wrap{{max-width:1040px;margin:0 auto;padding:30px 20px 60px}}
 h1{{font-size:22px;margin:0 0 4px}}
 .sub{{color:var(--dim);font-size:12.5px;margin-bottom:20px}}
+.headline{{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}}
+.setting-btn{{display:inline-block;flex:none;padding:6px 14px;border:1px solid var(--line);
+  border-radius:8px;background:var(--card);color:#4b5563;font-size:13px;text-decoration:none;white-space:nowrap}}
+.setting-btn:hover{{border-color:#2563eb;color:#2563eb}}
 .day{{background:var(--card);border:1px solid var(--line);border-radius:12px;margin-bottom:14px;overflow:hidden}}
 .day-head{{display:flex;align-items:baseline;gap:8px;padding:12px 16px;border-bottom:1px solid #f2f3f5;flex-wrap:wrap}}
 .day-head b{{font-size:16px;letter-spacing:.5px}}
@@ -855,8 +863,13 @@ td.num{{text-align:right;font-variant-numeric:tabular-nums}}
 .none{{margin:0;padding:14px 16px;color:var(--dim);font-size:13.5px}}
 code{{background:#f2f4f7;padding:1px 6px;border-radius:4px;font-size:12.5px}}
 </style></head><body><div class="wrap">
+<div class="headline">
+<div style="flex:1;min-width:0">
 <h1>波段扫描看板</h1>
 <div class="sub">逐轮记录 · 最近 30 天共命中 {total_hits} 条 · 更新于 {sh_now().strftime("%m-%d %H:%M")}</div>
+</div>
+<a class="setting-btn" href="{SETTINGS_URL}" target="_blank" rel="noopener">设置</a>
+</div>
 <div class="sub" style="margin-top:-14px">一轮一行：<b>本轮信号</b>＝这一轮识别到的 B/S 点；<b>本轮成交</b>＝这一轮撮合确认的成交（多半来自前几轮挂的单，角标为「挂→成」时刻），两者标的不同属正常。<br>
 周期标识：标的后的 <b>·m60</b>＝60 分钟标的，<b>·日线</b>＝日线标的（每只标的只跑一个周期，m60 与日线分别独立扫描）。</div>
 {trade_bar}

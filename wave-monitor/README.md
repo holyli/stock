@@ -105,7 +105,7 @@ symbols:
     mode: trade              # trade=参与交易；observe=仅观察（不推送/不下单，看板单列涨跌）
 ```
 
-**配置中心（网页编辑）**：`.venv/bin/python -m domains.config.server`，浏览器打开 `http://127.0.0.1:8765`。改动下一轮扫描自动生效；仅 `symbols.mode` 可编辑，code/name/period 与密钥只读；每次保存生成版本，支持查看 diff 与一键回滚（详见 `domains/config/README.md`）。
+**配置中心（网页编辑）**：先设口令 `.venv/bin/python -m domains.config.server --set-password`，再由 launchd 常驻（`com.wave-monitor.config`）；浏览器打开 `http://127.0.0.1:8765`（或 cloudflared 固定域名）登录后使用。改动下一轮扫描自动生效；仅 `symbols.mode` 可编辑，code/name/period 与密钥只读；每次保存生成版本，支持查看 diff 与一键回滚。看板右上角「设置」按钮直达。服务有口令鉴权（会话 2h + CSRF），未设口令拒绝启动（详见 `domains/config/README.md`）。
 
 ## 6. 常用命令
 

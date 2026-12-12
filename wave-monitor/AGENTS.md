@@ -40,6 +40,7 @@ A 股 / 港股波段信号监控 + 本地模拟盘。60 分钟与日线**彻底�
 
 - **运行时产物禁手改**：`data/paper_account.json`、`paper_orders.jsonl`、`paper_equity.jsonl`、`state.json`、`logs/scan_history.jsonl`、`output/扫描看板.html`。清理/重放须用户明确指令 + 先备份 + 专用脚本。
 - **密钥**：`WECOM_WEBHOOK_KEY` 只在 `~/.env`，禁止硬编码、入 git、打日志。
+- **配置中心口令**：`CONFIG_WEB_PASSWORD_HASH`（PBKDF2 哈希）只在 `~/.env`，禁止硬编码、入 git、打日志；服务未设口令拒绝启动。配置服务+cloudflared 隧道由独立 launchd 常驻，改动这两个 plist 须用户确认。
 - **买点过滤已简化**：买点 MACD 绿柱过滤及其 A/B/C 分层（2026-12-09 用户要求）已全部移除，`config.yaml` 无 `macd_*` 键；买点只剩 KDJ/收盘位置/换手/MA7 偏离等过滤。
 - **标的池**：增删标的仍禁止手写，须走用户确认流程；`config.yaml` 的 `symbols[].mode`（trade/observe）可通过配置中心修改。observe 标的仍批量取数但不算信号/不推送/不下单，看板单列其近一周涨跌。新增标的后跑 `warm_cache.py` 预热并验证。
 - **卖出规则唯一入口**：`sell_rules.py`（`signal_sell_mask` / `evaluate_risk`）。禁止在 `indicator.py`、`trade_engine.py`、`main.py` 或定时任务里散写卖出判定。

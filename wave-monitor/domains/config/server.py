@@ -1,16 +1,23 @@
-"""config 域：本地 HTTP 服务（标准库，仅绑 127.0.0.1）。
+"""config 域：本地 HTTP 服务（标准库，绑 127.0.0.1:8765，可经 cloudflared 隧道外网访问）。
 
-提供配置查看/编辑的 web 页面与 API。无常驻需求，用 `python -m domains.config.server`
-启动，浏览器打开 http://127.0.0.1:8765 。所有写操作经 store 的原子写与版本管理。
+提供配置查看/编辑的 web 页面与 API。**所有 API 需登录鉴权**：
+- 口令 PBKDF2 哈希在 ~/.env（CONFIG_WEB_PASSWORD_HASH），启动前校验存在；
+- 登录后下发 HMAC 签名 Cookie（2h），写操作额外校验 X-CSRF-Token；
+- 未登录访问 API 返回 401，页面前端据此跳登录框。
+
+手动启动：`python -m domains.config.server`；生产由 launchd com.wave-monitor.config 常驻。
+设口令：`python -m domains.config.server --set-password`。
 """
 
 from __future__ import annotations
 
 import json
+import sys
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from domains.config import store
+from domains.config import auth, store
 from domains.config.schema import build_schema
 
 HOST = "127.0.0.1"
@@ -20,20 +27,23 @@ PAGE_PATH = Path(__file__).with_name("page.html")
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
-        # 精简日志：只写业务行，不写每条静态请求
-        pass
+        pass  # 精简日志，不写每条静态请求
 
     # ---------- 响应工具 ----------
-    def _send(self, code: int, body: bytes, ctype: str = "application/json; charset=utf-8"):
+    def _send(self, code: int, body: bytes, ctype: str = "application/json; charset=utf-8",
+              headers: dict | None = None):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
-    def _json(self, obj, code: int = 200):
-        self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+    def _json(self, obj, code: int = 200, headers: dict | None = None):
+        self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"),
+                   headers=headers)
 
     def _err(self, msg: str, code: int = 400):
         self._json({"ok": False, "error": msg}, code)
@@ -47,36 +57,93 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeDecodeError):
             return {}
 
-    # ---------- 路由 ----------
+    def _client_ip(self) -> str:
+        return self.client_address[0] if self.client_address else "unknown"
+
+    def _session(self) -> str | None:
+        raw = self.headers.get("Cookie", "")
+        try:
+            cookie = SimpleCookie()
+            cookie.load(raw)
+            morsel = cookie.get(auth.SESSION_COOKIE)
+            return morsel.value if morsel else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _authed(self) -> bool:
+        return auth.verify_session(self._session())
+
+    def _is_https(self) -> bool:
+        """cloudflared 隧道带 X-Forwarded-Proto: https；本地直连则不带。"""
+        return str(self.headers.get("X-Forwarded-Proto", "")).lower() == "https"
+
+    # ---------- GET ----------
     def do_GET(self):
         path = self.path.split("?", 1)[0]
-        try:
-            if path in ("/", "/index.html"):
-                if not PAGE_PATH.exists():
-                    return self._err("页面文件缺失", 500)
-                return self._send(200, PAGE_PATH.read_bytes(), "text/html; charset=utf-8")
-            if path == "/api/config":
-                cfg = store.read_config()
-                return self._json({"ok": True, "schema": build_schema(cfg)})
-            if path == "/api/history":
-                return self._json({"ok": True, "versions": store.history()})
-            if path.startswith("/api/version/"):
+        # 页面本身不过滤（前端负责显示登录框）；所有 API 必须登录
+        if path in ("/", "/index.html"):
+            if not PAGE_PATH.exists():
+                return self._err("页面文件缺失", 500)
+            return self._send(200, PAGE_PATH.read_bytes(), "text/html; charset=utf-8")
+        if not self._authed():
+            return self._err("未登录", 401)
+        if path == "/api/config":
+            return self._json({"ok": True, "schema": build_schema(store.read_config())})
+        if path == "/api/history":
+            return self._json({"ok": True, "versions": store.history()})
+        if path.startswith("/api/version/"):
+            try:
                 vid = int(path.rsplit("/", 1)[-1])
                 return self._json({"ok": True, "version": store.get_version(vid)})
-        except (ValueError, FileNotFoundError) as exc:
-            return self._err(str(exc))
-        except Exception as exc:  # noqa: BLE001
-            return self._err(f"服务器错误: {exc}", 500)
+            except ValueError as exc:
+                return self._err(str(exc))
         return self._err("未找到", 404)
 
+    # ---------- POST ----------
     def do_POST(self):
         path = self.path.split("?", 1)[0]
         body = self._body()
+
+        # 登录：唯一免鉴权接口
+        if path == "/api/login":
+            ip = self._client_ip()
+            if auth.is_locked(ip):
+                return self._err("尝试过多，请稍后再试", 429)
+            encoded = auth.require_password_configured()
+            if not auth.verify_password(str(body.get("password", "")), encoded):
+                auth.login_failed(ip)
+                return self._err("口令错误", 401)
+            auth.login_success(ip)
+            session = auth.issue_session()
+            secure = "; Secure" if self._is_https() else ""
+            cookie = (f"{auth.SESSION_COOKIE}={session}; HttpOnly; SameSite=Strict"
+                      f"{secure}; Path=/; Max-Age={auth.SESSION_TTL}")
+            return self._json({"ok": True, "csrf_token": auth.csrf_token(session)},
+                              headers={"Set-Cookie": cookie})
+
+        # 其余接口必须已登录
+        if not self._authed():
+            return self._err("未登录", 401)
+        session = self._session()
+
+        if path == "/api/logout":
+            secure = "; Secure" if self._is_https() else ""
+            cookie = (f"{auth.SESSION_COOKIE}=; HttpOnly; SameSite=Strict"
+                      f"{secure}; Path=/; Max-Age=0")
+            return self._json({"ok": True}, headers={"Set-Cookie": cookie})
+
+        # 写操作：CSRF 校验
+        if path in ("/api/preview", "/api/save", "/api/rollback"):
+            if not auth.verify_csrf(session, self.headers.get(auth.CSRF_HEADER)):
+                return self._err("CSRF 校验失败", 403)
+
         try:
             if path == "/api/preview":
-                return self._json({"ok": True, "diff": store.preview_diff(body.get("changes", []))})
+                return self._json({"ok": True,
+                                   "diff": store.preview_diff(body.get("changes", []))})
             if path == "/api/save":
-                res = store.apply_changes(body.get("changes", []), summary=body.get("summary", ""))
+                res = store.apply_changes(body.get("changes", []),
+                                          summary=body.get("summary", ""))
                 return self._json({"ok": True, **res})
             if path == "/api/rollback":
                 vid = int(body.get("version"))
@@ -89,8 +156,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve(host: str = HOST, port: int = PORT) -> None:
+    # 启动前强制检查口令已配置：无口令绝不允许启动（防止公网裸奔）
+    auth.require_password_configured()
     srv = ThreadingHTTPServer((host, port), Handler)
-    print(f"配置中心已启动：http://{host}:{port}")
+    print(f"配置中心已启动：http://{host}:{port}（需口令登录）")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
@@ -99,5 +168,18 @@ def serve(host: str = HOST, port: int = PORT) -> None:
         srv.server_close()
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """CLI 入口：--set-password 设口令，否则启动服务。"""
+    if "--set-password" in sys.argv:
+        try:
+            p = auth.set_password()
+            print(f"口令已写入 {p}（权限 600）。请妥善保管。")
+        except ValueError as exc:
+            print(f"错误：{exc}", file=sys.stderr)
+            sys.exit(1)
+        return
     serve()
+
+
+if __name__ == "__main__":
+    main()

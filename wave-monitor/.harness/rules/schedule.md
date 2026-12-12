@@ -35,6 +35,19 @@
 - 装载命令：`bash /Users/holyli/stock/wave-monitor/load_matcher.sh`（脚本内含 provenance 清除重试 + bootstrap + 验证）。
 - 卸载命令：`launchctl bootout gui/501/com.wave-monitor.matcher`。
 
+## 一·补二 配置中心与隧道（launchd 常驻，2026-12-12）
+
+| Label | 命令 | 触发 | 状态 |
+|---|---|---|---|
+| `com.wave-monitor.config` | `.venv/bin/python -m domains.config.server` | RunAtLoad + KeepAlive（常驻） | 需先设口令，手动 bootstrap（install.sh 只生成 plist 不注册） |
+| `com.wave-monitor.config-tunnel` | `cloudflared tunnel run wave-config` | RunAtLoad + KeepAlive（常驻） | 需先装 cloudflared 并配好隧道/固定域名，手动 bootstrap |
+
+- 配置服务绑 127.0.0.1:8765、有口令鉴权（未设口令拒绝启动）；隧道把它暴露为固定 https 域名。
+- 先设口令：`.venv/bin/python -m domains.config.server --set-password`（哈希写 `~/.env`）。
+- 装载：`launchctl bootstrap gui/$UID ~/Library/LaunchAgents/com.wave-monitor.config.plist`（隧道同理）。
+- 卸载：`launchctl bootout gui/$UID/com.wave-monitor.config` / `com.wave-monitor.config-tunnel`。
+- 看板右上角「设置」按钮跳 `SETTINGS_URL`（`scan_log.py` 常量，域名确定后改一处）。
+
 
 ## 二、
 

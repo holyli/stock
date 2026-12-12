@@ -22,8 +22,10 @@ WAKE_AT="${WAKE_AT:-09:25:00}"     # 可覆盖：WAKE_AT=08:55:00 bash install.s
 chmod +x "$PROJ/wake_guard.sh" 2>/dev/null || true
 mkdir -p "$PROJ/logs" "$LA"
 
+CLOUDFLARED="$(command -v cloudflared || echo /opt/homebrew/bin/cloudflared)"
+
 gen() {  # $1=模板  $2=目标
-  sed -e "s#__PYTHON__#$PY#g" -e "s#__PROJECT_DIR__#$PROJ#g" "$1" > "$2"
+  sed -e "s#__PYTHON__#$PY#g" -e "s#__PROJECT_DIR__#$PROJ#g" -e "s#__CLOUDFLARED__#$CLOUDFLARED#g" "$1" > "$2"
   # 沙箱/下载来的 plist 会带 com.apple.provenance，launchd 会拒绝注册（报 5: Input/output error）
   xattr -d com.apple.provenance "$2" 2>/dev/null || true
 }
@@ -33,10 +35,14 @@ gen "$PROJ/com.wave-monitor.plist.template"          "$LA/com.wave-monitor.plist
 gen "$PROJ/com.wave-monitor.daily.plist.template"    "$LA/com.wave-monitor.daily.plist"
 gen "$PROJ/com.wave-monitor.awake.plist.template"    "$LA/com.wave-monitor.awake.plist"
 gen "$PROJ/com.wave-monitor.awake.pm.plist.template" "$LA/com.wave-monitor.awake.pm.plist"
+gen "$PROJ/com.wave-monitor.config.plist.template"   "$LA/com.wave-monitor.config.plist"
+gen "$PROJ/com.wave-monitor.config-tunnel.plist.template" "$LA/com.wave-monitor.config-tunnel.plist"
 echo "   $LA/com.wave-monitor.plist        （m60，盘中 5 个时点）"
 echo "   $LA/com.wave-monitor.daily.plist  （日线，交易日 18:30）"
 echo "   $LA/com.wave-monitor.awake.plist  （盘中保活 09:25）"
 echo "   $LA/com.wave-monitor.awake.pm.plist（傍晚保活 18:25）"
+echo "   $LA/com.wave-monitor.config.plist （配置中心服务，需先设口令，见下方提示）"
+echo "   $LA/com.wave-monitor.config-tunnel.plist（cloudflared 隧道，需先装并配好，见下方提示）"
 
 echo "== 2/4 注册 launchd =="
 for label in com.wave-monitor com.wave-monitor.daily com.wave-monitor.awake com.wave-monitor.awake.pm; do
@@ -51,6 +57,17 @@ for label in com.wave-monitor com.wave-monitor.daily com.wave-monitor.awake com.
   fi
 done
 launchctl list | grep wave || true
+
+# 配置中心 + 隧道：只生成 plist，不自动注册（需先设口令 / 装 cloudflared，属系统级改动，由用户自行装载）
+echo ""
+echo "== 配置中心 / 隧道（需手动注册，本脚本不自动装载）=="
+echo "  1) 设访问口令：$PY -m domains.config.server --set-password"
+echo "  2) 注册配置服务：launchctl bootstrap gui/$UID_NUM $LA/com.wave-monitor.config.plist"
+echo "  3) 装 cloudflared 并配好隧道（见 com.wave-monitor.config-tunnel.plist.template 注释），"
+echo "     再把 config.yml 里的 tunnel 名与 plist 的 run 参数对齐后注册："
+echo "     launchctl bootstrap gui/$UID_NUM $LA/com.wave-monitor.config-tunnel.plist"
+echo "  4) 拿到固定域名后，填入 domains/dashboard/scan_log.py 的 SETTINGS_URL 常量"
+echo "  卸载：launchctl bootout gui/$UID_NUM/com.wave-monitor.config[ -tunnel]"
 
 echo "== 3/4 设置每个交易日 $WAKE_AT 自动唤醒（需要输入管理员密码）=="
 if [ "${SKIP_PMSET:-0}" = "1" ]; then
