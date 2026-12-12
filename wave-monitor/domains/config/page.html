@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>配置中心 · wave-monitor</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1a1d21;--dim:#8a9099;--line:#e8eaee;--blue:#2563eb;--red:#d92b2b;--grn:#12855a;--amber:#b45309}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+.wrap{max-width:1180px;margin:0 auto;padding:22px 24px}
+.head{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px;flex-wrap:wrap}
+.head h1{font-size:19px;margin:0;font-weight:600}
+.head .sub{color:var(--dim);font-size:12.5px;margin-top:2px}
+.btns{display:flex;gap:8px;flex-wrap:wrap}
+button{font:inherit;font-size:13px;padding:6px 14px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;cursor:pointer}
+button:hover{border-color:var(--blue);color:var(--blue)}
+button.primary{background:var(--blue);color:#fff;border-color:var(--blue)}
+button.primary:hover{background:#1d4ed8;color:#fff}
+button:disabled{opacity:.5;cursor:not-allowed}
+.bar{background:#fff;border:1px solid var(--line);border-radius:10px;padding:9px 14px;margin-bottom:14px;font-size:13px;display:none}
+.bar.show{display:block}
+.bar.warn{background:#fff7ed;border-color:#fcd9b6;color:var(--amber)}
+.layout{display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap}
+.nav{flex:0 0 168px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px;position:sticky;top:14px}
+.nav button{display:flex;width:100%;justify-content:space-between;text-align:left;border:0;background:transparent;padding:8px 10px;border-radius:7px;font-size:13px;color:var(--ink)}
+.nav button:hover{background:#f2f4f7;color:var(--ink)}
+.nav button.on{background:var(--blue);color:#fff}
+.nav button .n{font-size:11px;opacity:.7}
+.nav .dirty{color:var(--red);font-weight:600}
+.nav button.on .dirty{color:#fff}
+.panel{flex:1;min-width:0;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px}
+.panel h2{font-size:15px;margin:0 0 2px;font-weight:600}
+.panel .desc{color:var(--dim);font-size:12.5px;margin-bottom:14px;line-height:1.5}
+.row{display:flex;gap:14px;align-items:flex-start;padding:10px 0;border-top:1px solid #f0f1f3}
+.row:first-of-type{border-top:0}
+.row .meta{flex:1;min-width:0}
+.row .meta .nm{font-size:13.5px}
+.row .meta .key{font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--dim);margin-top:1px}
+.row .ctl{width:190px;flex:none}
+.row.changed{background:#fffaf2}
+.row input[type=number],.row input[type=text],.row select{width:100%;padding:5px 8px;border:1px solid var(--line);border-radius:7px;font:inherit;font-size:13px;background:#fff}
+.row input:disabled,.row select:disabled{background:#f5f6f8;color:var(--dim)}
+.row input[type=checkbox]{width:17px;height:17px;accent-color:var(--blue)}
+.grpval{font-size:12px;color:var(--dim);background:#f7f8fa;border-radius:6px;padding:6px 9px;line-height:1.5}
+.grpval b{color:var(--ink);font-weight:500}
+.handle{cursor:grab;color:var(--dim);user-select:none;padding:2px 5px;font-size:15px}
+.dragover{outline:2px dashed var(--blue);outline-offset:-2px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;padding:8px 10px;font-size:11.5px;color:var(--dim);font-weight:500;background:#fbfbfc;border-bottom:1px solid var(--line)}
+td{padding:7px 10px;border-bottom:1px solid #f4f5f7}
+td.code{font-family:ui-monospace,Menlo,monospace;font-size:12px;color:var(--dim)}
+.tag{display:inline-block;padding:1px 8px;border-radius:20px;font-size:11.5px;font-weight:600}
+.tag.trade{background:#e9f6f0;color:var(--grn)}
+.tag.observe{background:#fdf0e6;color:var(--amber)}
+.modal{position:fixed;inset:0;background:rgba(20,22,26,.42);display:none;align-items:center;justify-content:center;z-index:20;padding:20px}
+.modal.show{display:flex}
+.modal .box{background:#fff;border-radius:14px;width:min(720px,100%);max-height:82vh;overflow:auto;padding:20px 24px}
+.modal h3{margin:0 0 12px;font-size:16px}
+.modal .foot{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+.diff{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;white-space:pre-wrap;word-break:break-all}
+.diff .old{color:var(--red)} .diff .new{color:var(--grn)} .diff .k{color:var(--dim)}
+.vlist{list-style:none;margin:0;padding:0}
+.vlist li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid #f0f1f3}
+.vlist .t{color:var(--dim);font-size:12px}
+.empty{color:var(--dim);font-size:13px;padding:18px 0;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="head">
+    <div><h1>配置中心</h1><div class="sub">config.yaml · 修改后下一轮扫描自动生效，无需重启</div></div>
+    <div class="btns">
+      <button id="btn-history">历史版本</button>
+      <button id="btn-reset">撤销改动</button>
+      <button id="btn-preview" class="primary">预览 diff · 保存</button>
+    </div>
+  </div>
+  <div class="bar" id="bar"></div>
+  <div class="layout">
+    <div class="nav" id="nav"></div>
+    <div class="panel" id="panel"><div class="empty">加载中…</div></div>
+  </div>
+</div>
+
+<div class="modal" id="modal"><div class="box">
+  <h3 id="modal-title">预览改动</h3>
+  <div id="modal-body"></div>
+  <div class="foot">
+    <button id="modal-cancel">取消</button>
+    <button id="modal-ok" class="primary">确认保存</button>
+  </div>
+</div></div>
+
+<script>
+const $=s=>document.querySelector(s);
+let schema=null, currentGroup=null, pending={};   // pending: {groupId: {key: value}}
+let dragId=null;
+
+async function api(path, opt){
+  const r=await fetch(path,opt); const j=await r.json().catch(()=>({}));
+  if(!j.ok && j.error) throw new Error(j.error);
+  return j;
+}
+
+function esc(s){const d=document.createElement('div');d.textContent=String(s);return d.innerHTML;}
+function pendingOf(g){return pending[g]||(pending[g]={});}
+
+function renderNav(){
+  const nav=$('#nav'); nav.innerHTML='';
+  schema.nav.forEach(g=>{
+    const meta=schema.groups[g];
+    const b=document.createElement('button');
+    const dirty=Object.keys(pendingOf(g)).length>0?'<span class="dirty">•</span>':'';
+    b.innerHTML=`<span>${esc(meta.title)}${dirty}</span>`;
+    if(g===currentGroup)b.className='on';
+    b.onclick=()=>{currentGroup=g;renderNav();renderPanel();};
+    nav.appendChild(b);
+  });
+  const n=Object.values(pending).reduce((a,o)=>a+Object.keys(o).length,0);
+  const bar=$('#bar');
+  if(n){bar.className='bar show warn';bar.textContent=`有 ${n} 项未保存改动`;}
+  else{bar.className='bar';}
+}
+
+function fmtVal(v){
+  if(Array.isArray(v))return '['+v.join(', ')+']';
+  if(typeof v==='object'&&v!==null)return Object.entries(v).map(([k,x])=>`${k}=${x}`).join(' · ');
+  return String(v);
+}
+
+function renderPanel(){
+  if(!currentGroup){currentGroup=schema.nav[0];}
+  const g=schema.groups[currentGroup], panel=$('#panel');
+  let h=`<h2>${esc(g.title)}</h2><div class="desc">${esc(g.desc||'')}</div>`;
+  if(g.table){
+    h+=`<table><thead><tr>${g.columns.map(c=>`<th>${esc(c.name)}</th>`).join('')}</tr></thead><tbody>`;
+    g.rows.forEach(row=>{
+      h+='<tr>';
+      g.columns.forEach(c=>{
+        const v=row[c.id];
+        if(c.readonly){h+=`<td class="${c.id==='code'?'code':''}">${esc(fmtVal(v))}</td>`;}
+        else{
+          const opts=(c.options||[]).map(o=>`<option value="${esc(o)}" ${o===v?'selected':''}>${esc((c.option_labels||{})[o]||o)}</option>`).join('');
+          h+=`<td><select data-sym="${esc(row.id)}" data-col="${c.id}">${opts}</select></td>`;
+        }
+      });
+      h+='</tr>';
+    });
+    h+='</tbody></table>';
+  } else {
+    g.fields.forEach(f=>{
+      const chg=Object.prototype.hasOwnProperty.call(pendingOf(currentGroup),f.key);
+      const val=chg?pendingOf(currentGroup)[f.key]:f.value;
+      let ctl='';
+      if(f.type==='group'){ctl=`<div class="grpval">${esc(fmtVal(val))}</div>`;}
+      else if(f.type==='bool'){ctl=`<input type="checkbox" data-key="${esc(f.key)}" ${val?'checked':''}>`;}
+      else if(f.options&&f.options.length){
+        ctl=`<select data-key="${esc(f.key)}">${f.options.map(o=>`<option value="${esc(o)}" ${o===val?'selected':''}>${esc(o)}</option>`).join('')}</select>`;
+      } else if(f.type==='number'){ctl=`<input type="number" step="any" data-key="${esc(f.key)}" value="${esc(val)}">`;}
+      else{ctl=`<input type="text" data-key="${esc(f.key)}" value="${esc(val)}" ${f.readonly?'disabled':''}>`;}
+      const handle=(g.orderable&&!f.readonly)?'<span class="handle" draggable="true" title="拖动排序">⋮⋮</span>':'';
+      h+=`<div class="row ${chg?'changed':''}" data-id="${esc(f.id)}" data-key="${esc(f.key)}">${handle}<div class="meta"><div class="nm">${esc(f.name)}</div><div class="key">${esc(f.key)}</div></div><div class="ctl">${ctl}</div></div>`;
+    });
+  }
+  panel.innerHTML=h;
+  bindPanel(g);
+}
+
+function bindPanel(g){
+  if(g.table){
+    $('#panel').querySelectorAll('select[data-sym]').forEach(sel=>{
+      sel.onchange=()=>{
+        const code=sel.dataset.sym, col=sel.dataset.col;
+        const row=g.rows.find(r=>r.id===code);
+        pendingOf(currentGroup)[code+'.'+col]=sel.value;
+        renderNav();
+      };
+    });
+  } else {
+    $('#panel').querySelectorAll('[data-key]').forEach(el=>{
+      el.onchange=()=>{
+        let v;
+        if(el.type==='checkbox')v=el.checked;
+        else if(el.type==='number')v=parseFloat(el.value);
+        else v=el.value;
+        pendingOf(currentGroup)[el.dataset.key]=v;
+        renderNav();
+        el.closest('.row')?.classList.add('changed');
+      };
+    });
+    if(g.orderable)bindDrag(g);
+  }
+}
+
+function bindDrag(g){
+  const rows=[...$('#panel').querySelectorAll('.row[draggable],.row:has(.handle)')];
+  rows.forEach(row=>{
+    const hd=row.querySelector('.handle'); if(!hd)return;
+    hd.ondragstart=e=>{dragId=row.dataset.id;e.dataTransfer.effectAllowed='move';};
+    row.ondragover=e=>{e.preventDefault();row.classList.add('dragover');};
+    row.ondragleave=()=>row.classList.remove('dragover');
+    row.ondrop=e=>{
+      e.preventDefault();row.classList.remove('dragover');
+      if(!dragId||dragId===row.dataset.id)return;
+      const ids=g.fields.map(f=>f.id);
+      const from=ids.indexOf(dragId), to=ids.indexOf(row.dataset.id);
+      const [m]=ids.splice(from,1);ids.splice(to,0,m);
+      g.fields.sort((a,b)=>ids.indexOf(a.id)-ids.indexOf(b.id));
+      pendingOf(currentGroup)['__order']=g.fields.map(f=>f.id);
+      renderPanel();renderNav();
+    };
+  });
+}
+
+function buildChanges(){
+  const out=[];
+  for(const [group,obj] of Object.entries(pending)){
+    if(group==='symbols'){
+      for(const [k,v] of Object.entries(obj)){
+        if(k==='__order')continue;
+        const [code,col]=k.split('.');
+        out.push({group:'symbols',key:code,value:v,col});
+      }
+      continue;
+    }
+    if(Object.prototype.hasOwnProperty.call(obj,'__order')){
+      out.push({action:'reorder',group,order:obj.__order});
+    }
+    for(const [k,v] of Object.entries(obj)){
+      if(k==='__order')continue;
+      out.push({group,key:k,value:v});
+    }
+  }
+  return out;
+}
+
+function diffHtml(diff){
+  if(!diff.length)return '<div class="empty">无改动</div>';
+  return diff.map(d=>{
+    const k=`${d.group}.${d.key}${d.col?'.'+d.col:''}`;
+    return `<div class="diff"><span class="k">${esc(k)}</span>\n  <span class="old">- ${esc(fmtVal(d.old))}</span>\n  <span class="new">+ ${esc(fmtVal(d.new))}</span></div>`;
+  }).join('<hr>');
+}
+
+$('#btn-preview').onclick=async()=>{
+  const changes=buildChanges();
+  if(!changes.length){alert('没有待保存的改动');return;}
+  try{
+    const r=await api('/api/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({changes})});
+    $('#modal-title').textContent='预览改动（'+changes.length+' 项）';
+    $('#modal-body').innerHTML=diffHtml(r.diff);
+    $('#modal-ok').style.display='';
+    $('#modal').classList.add('show');
+  }catch(e){alert('预览失败: '+e.message);}
+};
+$('#modal-cancel').onclick=()=>$('#modal').classList.remove('show');
+$('#modal-ok').onclick=async()=>{
+  const changes=buildChanges();
+  try{
+    const r=await api('/api/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({changes,summary:'页面保存'})});
+    $('#modal').classList.remove('show');
+    pending={};alert(`已保存，版本 v${r.version}。下一轮扫描生效。`);
+    location.reload();
+  }catch(e){alert('保存失败: '+e.message);}
+};
+$('#btn-reset').onclick=()=>{if(confirm('撤销全部未保存改动？')){pending={};renderNav();renderPanel();}};
+$('#btn-history').onclick=async()=>{
+  try{
+    const r=await api('/api/history');
+    const vs=r.versions;
+    let body=vs.length?'<ul class="vlist">'+vs.map(v=>`<li><div><b>v${v.id}</b> · ${esc(v.summary)}<div class="t">${esc(v.ts)}</div></div><button data-v="${v.id}">查看并回滚</button></li>`).join('')+'</ul>':'<div class="empty">暂无历史版本</div>';
+    $('#modal-title').textContent='历史版本';
+    $('#modal-body').innerHTML=body;
+    $('#modal-ok').style.display='none';
+    $('#modal').classList.add('show');
+    $('#modal-body').querySelectorAll('button[data-v]').forEach(b=>b.onclick=async()=>{
+      const vid=b.dataset.v;
+      try{
+        const rv=await api('/api/version/'+vid);
+        if(!confirm(`回滚到 v${vid}？当前配置会被覆盖，回滚本身也会记为新版本。`))return;
+        await api('/api/rollback',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({version:Number(vid)})});
+        $('#modal').classList.remove('show');alert('已回滚到 v'+vid);location.reload();
+      }catch(e){alert('回滚失败: '+e.message);}
+    });
+  }catch(e){alert('读取版本失败: '+e.message);}
+};
+
+(async()=>{
+  try{
+    const r=await api('/api/config');
+    schema=r.schema;currentGroup=schema.nav[0];
+    renderNav();renderPanel();
+  }catch(e){$('#panel').innerHTML='<div class="empty">加载失败: '+esc(e.message)+'</div>';}
+})();
+</script>
+</body>
+</html>

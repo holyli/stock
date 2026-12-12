@@ -103,7 +103,7 @@ class SellConfig:
 
     @classmethod
     def from_config(cls, cfg: dict) -> "SellConfig":
-        risk = ((cfg.get("trade") or {}).get("risk") or {})
+        risk = (cfg.get("sell_rules") or ((cfg.get("trade") or {}).get("risk") or {}))
         return cls(
             stop_loss_pct=float(risk.get("stop_loss_pct", 6.0)),
             r2_enabled=bool(risk.get("r2_enabled", True)),

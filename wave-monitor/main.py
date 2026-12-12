@@ -27,37 +27,40 @@ from domains.common.api import(is_today_bar, load_config, market_of, setup_loggi
 
 PERIODS = ("m60", "daily")
 PERIOD_LABELS = {"m60": "60分钟", "daily": "日线"}
+# 补单缺省策略：与 2026-12-09 原硬编码一致（m60 买点不补，其余都补）
+BACKFILL_DEFAULTS = {"m60_buy": False, "m60_sell": True,
+                     "daily_buy": True, "daily_sell": True}
 
 
 def rho_for(cfg: dict, period: str) -> float:
     """买入方向的 rho=k2/k1；支持按周期覆盖。"""
-    ind_cfg = cfg.get("indicator", {}) or {}
+    ind_cfg = cfg.get("buy_filter") or cfg.get("indicator") or {}
     overrides = ind_cfg.get("rho_by_period", {}) or {}
     return float(overrides.get(period, ind_cfg.get("rho", 1.0)))
 
 
 def rho_sell_for(cfg: dict, period: str) -> float:
     """卖出方向阈值；高于买入阈值时形成死区，抑制小波动反复出卖点。"""
-    ind_cfg = cfg.get("indicator", {}) or {}
+    ind_cfg = cfg.get("buy_filter") or cfg.get("indicator") or {}
     overrides = ind_cfg.get("rho_sell_by_period", {}) or {}
     return float(overrides.get(period, ind_cfg.get("rho_sell", rho_for(cfg, period))))
 
 
 def signal_mode_for(cfg: dict, period: str) -> str:
     """信号口径；支持按周期覆盖（cross / state / ma7）。"""
-    ind_cfg = cfg.get("indicator", {}) or {}
+    ind_cfg = cfg.get("buy_filter") or cfg.get("indicator") or {}
     overrides = ind_cfg.get("signal_mode_by_period", {}) or {}
     return str(overrides.get(period, ind_cfg.get("signal_mode", "state")))
 
 
 def hold_threshold(cfg: dict, period: str) -> float:
-    rule = cfg.get("indicator", {}).get("hold_rule", {}) or {}
+    rule = (cfg.get("buy_filter") or cfg.get("indicator") or {}).get("hold_rule", {}) or {}
     key = "turnover_threshold_60m" if period == "m60" else "turnover_threshold_daily"
     return float(rule.get(key, 1.0 if period == "m60" else 0.5))
 
 
 def calculate(df, cfg: dict, period: str, code: str | None = None):
-    ind_cfg = cfg.get("indicator", {}) or {}
+    ind_cfg = cfg.get("buy_filter") or cfg.get("indicator") or {}
     rule = ind_cfg.get("hold_rule", {}) or {}
     # KDJ 打分门在编排层算分：signals 保持纯函数，周期由本层保证隔离
     score_min = float(ind_cfg.get("kdj_score_min", 0.0) or 0.0)
@@ -116,7 +119,7 @@ def run_once(cfg: dict, logger: logging.Logger, period_filter: str | None = None
 def _scan(cfg: dict, logger: logging.Logger, symbols: list[dict],
           period_filter: str | None, force: bool, trade_only: bool = False) -> int:
     # 构造推送 payload 时要读 ma7_dev_warn_pct 等指标配置，勿删
-    ind_cfg = cfg.get("indicator", {}) or {}
+    ind_cfg = cfg.get("buy_filter") or cfg.get("indicator") or {}
     periods_cfg = cfg.get("periods", {}) or {}
     if period_filter:
         periods = [period_filter]
@@ -166,6 +169,11 @@ def _scan(cfg: dict, logger: logging.Logger, symbols: list[dict],
                 logger.debug("%s %s 跳过（标的配置为 %s 周期）",
                              code, period, symbol_period)
                 continue
+            # 仅观察标的：仍参与上面的批量取数（缓存更新供看板算涨跌），
+            # 但不算指标、不推送、不下单、不记 scan_history（2026-12-12 用户）。
+            if str(sym.get("mode") or "trade") == "observe":
+                logger.debug("%s %s 仅观察，跳过信号计算", code, period)
+                continue
             try:
                 df, source = batch.get(code, (None, "skipped"))
                 if source == "skipped":
@@ -193,22 +201,20 @@ def _scan(cfg: dict, logger: logging.Logger, symbols: list[dict],
                 if trade_only:
                     # 补单模式：上一交易日信号次日执行。不推送、不推进推送水位，
                     # 只把信号交给交易引擎（幂等键防止重复下单）。
-                    # bypass_window=True：补单时跳过下单时段检查。
-                    # 2026-12-09 用户口径：
-                    #   · 日线 B/S 都补（收盘后才有信号，必须补否则无挂单时机）
-                    #   · m60 只补 SELL（产生卖点就要尽可能卖出止损）
-                    #   · m60 BUY 不补（未成交影响不大）
+                    # 补单策略从 backfill 配置读取（默认行为=原硬编码）：
+                    #   m60_buy=False / m60_sell=True / daily_buy=True / daily_sell=True
                     if sig["signal"] and trader:
-                        if period == "m60" and sig["signal"] == "BUY":
-                            # m60 买点未成交无需次日补单（用户 2026-12-09）
-                            logger.debug("%s %s m60 买点不补单", code, bar_time)
+                        backfill_cfg = cfg.get("backfill") or {}
+                        b_key = f"{period}_{sig['signal'].lower()}"
+                        if not bool(backfill_cfg.get(b_key, BACKFILL_DEFAULTS.get(b_key, True))):
+                            logger.debug("%s %s %s 按 backfill 配置不补单", code, bar_time, b_key)
                             continue
                         try:
                             trader.on_signal(
                                 {"symbol": code, "period": period,
                                  "signal": sig["signal"], "close": sig["close"],
                                  "time": bar_time}, bar_time,
-                                bypass_window=True)
+                                bypass_window=bool(backfill_cfg.get("bypass_window", True)))
                         except Exception as exc:  # noqa: BLE001
                             logger.exception("补单失败 %s %s: %s", code, period, exc)
                         items.append(dict(code=code, name=name, period=period,

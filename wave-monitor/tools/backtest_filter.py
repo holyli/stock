@@ -180,7 +180,7 @@ def main() -> int:
         return 2
 
     cfg = yaml.safe_load(open(args.config, encoding="utf-8")) or {}
-    ind = cfg.get("indicator") or {}
+    ind = cfg.get("buy_filter") or cfg.get("indicator") or {}
     periods = ["daily", "m60"] if args.period == "both" else [args.period]
 
     # 正在评估的维度必须从基础配置里摘掉，否则就是在「已被它过滤过的样本」上

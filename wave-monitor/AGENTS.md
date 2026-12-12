@@ -6,7 +6,7 @@
 ## 0. 项目一句话
 
 A 股 / 港股波段信号监控 + 本地模拟盘。60 分钟与日线**彻底分离**，命中买卖点推企微并可选驱动模拟撮合；不接券商。
-**代码按业务域组织**在 `domains/<域>/`（data_feed/signals/risk_exit/order_exec/matching/backfill/dashboard/notify/common/kdj_score），跨域调用只走 `api.py`，根目录只留 `main.py` 编排。
+**代码按业务域组织**在 `domains/<域>/`（data_feed/signals/risk_exit/order_exec/matching/backfill/dashboard/notify/common/kdj_score/config），跨域调用只走 `api.py`，根目录只留 `main.py` 编排。
 
 **铁律：改代码先出设计文档并等用户确认 → 编码 → 自动跑单测 → 自测验收 → 提交 → 记变更。任何一步不可跳过。**
 
@@ -41,7 +41,7 @@ A 股 / 港股波段信号监控 + 本地模拟盘。60 分钟与日线**彻底�
 - **运行时产物禁手改**：`data/paper_account.json`、`paper_orders.jsonl`、`paper_equity.jsonl`、`state.json`、`logs/scan_history.jsonl`、`output/扫描看板.html`。清理/重放须用户明确指令 + 先备份 + 专用脚本。
 - **密钥**：`WECOM_WEBHOOK_KEY` 只在 `~/.env`，禁止硬编码、入 git、打日志。
 - **买点过滤已简化**：买点 MACD 绿柱过滤及其 A/B/C 分层（2026-12-09 用户要求）已全部移除，`config.yaml` 无 `macd_*` 键；买点只剩 KDJ/收盘位置/换手/MA7 偏离等过滤。
-- **标的池**：直接编辑 `config.yaml` 的 `symbols` 增删标的（`code`/`name`），然后跑 `warm_cache.py` 预热缓存并验证信号计算。
+- **标的池**：增删标的仍禁止手写，须走用户确认流程；`config.yaml` 的 `symbols[].mode`（trade/observe）可通过配置中心修改。observe 标的仍批量取数但不算信号/不推送/不下单，看板单列其近一周涨跌。新增标的后跑 `warm_cache.py` 预热并验证。
 - **卖出规则唯一入口**：`sell_rules.py`（`signal_sell_mask` / `evaluate_risk`）。禁止在 `indicator.py`、`trade_engine.py`、`main.py` 或定时任务里散写卖出判定。
 - **定时任务只管执行**：8 条 automation 的 prompt 不得回写阈值、时段、去重等业务说明；旧 launchd 卸载属系统级改动，须单独确认。
 - **周期隔离**：`merge_cross_period: false`，禁止 m60 轮次取日线或反之，禁止混算两种周期样本而不标注。

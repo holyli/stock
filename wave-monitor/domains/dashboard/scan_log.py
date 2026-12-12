@@ -261,7 +261,7 @@ def _dev_warn_pct() -> float:
     try:
         import yaml
         cfg = yaml.safe_load((PROJECT_DIR / "config.yaml").read_text(encoding="utf-8")) or {}
-        return float((cfg.get("indicator") or {}).get("ma7_dev_warn_pct", 0) or 0)
+        return float((cfg.get("buy_filter") or cfg.get("indicator") or {}).get("ma7_dev_warn_pct", 0) or 0)
     except (OSError, ValueError, TypeError):
         return 0.0
 
@@ -479,6 +479,56 @@ def _pending_line(rows: list[dict]) -> str:
             + "　|　".join(tags) + '</div>')
 
 
+def _observe_symbols() -> list[tuple[str, str]]:
+    """从 config.yaml 读 mode==observe 的标的 → [(code, name), ...]。只读、异常吞掉。"""
+    try:
+        import yaml
+        cfg = yaml.safe_load((PROJECT_DIR / "config.yaml").read_text(encoding="utf-8")) or {}
+        return [(str(s["code"]), str(s.get("name") or s["code"]))
+                for s in (cfg.get("symbols") or [])
+                if isinstance(s, dict) and str(s.get("mode") or "trade") == "observe"
+                and s.get("code")]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _week_pct(closes: dict[str, float]) -> tuple[float | None, str]:
+    """最近一根收盘 vs 5 个交易日前收盘的涨跌幅；返回 (pct, 截止日期)。数据不足返回 (None, 日期)。"""
+    if not closes:
+        return None, ""
+    dates = sorted(closes)
+    last = dates[-1]
+    if len(dates) < 6:
+        return None, last
+    base = closes[dates[-6]]
+    cur = closes[last]
+    if not base:
+        return None, last
+    return (cur / base - 1) * 100, last
+
+
+def _observe_block(closes: dict[str, dict[str, float]]) -> str:
+    """仅观察标的 · 近一周涨跌（持仓表下方）。用日线缓存算，零新增行情请求。"""
+    syms = _observe_symbols()
+    if not syms:
+        return ""
+    rows = []
+    for code, name in syms:
+        pct, asof = _week_pct(closes.get(code) or {})
+        pct_txt = f"{pct:+.2f}%" if pct is not None else "—"
+        cls = "up" if (pct or 0) > 0 else ("down" if (pct or 0) < 0 else "flat")
+        rows.append(
+            f'<tr><td class="nm">{_esc(name)}<span class="code">{_esc(code)}</span></td>'
+            f'<td class="num {cls}">{pct_txt}</td>'
+            f'<td class="num"><span class="dim">{_esc(asof or "—")}</span></td></tr>')
+    head = f'仅观察标的 · 近一周涨跌（{len(rows)} 只）'
+    return ('<div class="card"><h2>' + head + '</h2>'
+            '<table><thead><tr><th>标的</th>'
+            '<th style="text-align:right">近5交易日涨跌</th>'
+            '<th style="text-align:right">数据截止</th></tr></thead><tbody>'
+            + "".join(rows) + '</tbody></table></div>')
+
+
 def _positions_block(d) -> str:
     """当前持仓盈亏表。"""
     if not d:
@@ -615,16 +665,17 @@ def render_board() -> Path:
     trade_data = _trade_data()
     trade_bar = _trade_bar(trade_data)
     positions_block = _positions_block(trade_data)
+    observe_block = _observe_block(closes)
     history_block = _history_block(trade_data)
     pending_line = _pending_line(_live_pending())
 
     # 每个交易日详情的双口径盈亏：已实现从订单流重放；浮盈亏用本地日线缓存
     # 的收盘价（当日用账户 last_price），全程只读、不请求行情接口。
+    closes: dict[str, dict[str, float]] = {}
     try:
         from domains.common.api import daily_pnl
         from domains.data_feed.api import KlineCache
         cache = KlineCache()
-        closes: dict[str, dict[str, float]] = {}
         for sym in _name_map():
             df = cache.load(sym, "daily")
             if df is None or df.empty:
@@ -811,6 +862,7 @@ code{{background:#f2f4f7;padding:1px 6px;border-radius:4px;font-size:12.5px}}
 {trade_bar}
 {pending_line}
 {positions_block}
+{observe_block}
 {history_block}
 {''.join(blocks)}
 </div></body></html>"""

@@ -39,7 +39,7 @@ def run_backtest(cfg: dict, args, logger: logging.Logger) -> int:
         data = df  # 全都不闭合时仍导出，便于人工核对
         logger.warning("无已闭合 K 线（%s），导出原始行情供排查", reason)
 
-    ind_cfg = cfg.get("indicator", {}) or {}
+    ind_cfg = cfg.get("buy_filter") or cfg.get("indicator") or {}
     rule = ind_cfg.get("hold_rule", {}) or {}
     overrides = ind_cfg.get("rho_by_period", {}) or {}
     rho = float(overrides.get(period, ind_cfg.get("rho", 1.0)))

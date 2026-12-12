@@ -124,8 +124,8 @@ def collect_and_eval(cfg: dict, codes: list[str] | None = None,
     period_filter: 只跑该周期（m60/daily），None=两个都跑。
     start/end: 只取买点时间在此窗口内（YYYY-MM-DD），None=不限。
     """
-    ind = cfg.get("indicator", {}) or {}
-    risk = ((cfg.get("trade") or {}).get("risk") or {})
+    ind = cfg.get("buy_filter") or cfg.get("indicator") or {}
+    risk = (cfg.get("sell_rules") or ((cfg.get("trade") or {}).get("risk") or {}))
     stop_pct = float(risk.get("stop_loss_pct", 6.0))
     trail_pct = float(risk.get("trail_drawdown_pct", 8.0))
     time_min_profit = float(risk.get("time_exit_min_profit_pct", 3.0))

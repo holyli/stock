@@ -39,8 +39,9 @@
 | `domains/dashboard/` | ⑧ 生成看板：`scan_log.py`、`board_push.py` | `api.py` 导出 `render_board`/`push_board` |
 | `domains/notify/` | 支撑·推送：`notifier.py` | `api.py` 导出 `Notifier` |
 | `domains/common/` | 支撑·共享：`utils.py`、`state_store.py`、`scan_lock.py`、`paper_report.py` | `api.py` 导出 `load_config`/`StateStore`/`ScanLock` |
+| `domains/config/` | 支撑·配置中心：`server.py`（本地 HTTP）、`store.py`（定点写回/版本）、`schema.py`（元数据）、`page.html` | `api.py` 导出 `build_schema`/`read_config`/`apply_changes`/`history`/`rollback_to`/`serve` |
 | `tools/` | 离线评测与运维：`replay_recent.py`、`backtest_filter.py`、`backtest.py` 等 | 只读工具不得写账本 |
-| `tests/` | `unittest`，当前 **280 例** | 基线随重构更新 |
+| `tests/` | `unittest`，当前 **323 例** | 基线随重构更新 |
 | `config.yaml` / `config.example.yaml` | 生效配置 / 模板 | 分类名单是回测产物 |
 | `data/` `logs/` `output/` | 运行时产物 | `.gitignore` 已排除 |
 
@@ -53,7 +54,7 @@
 | 3 | 行情数据与缓存 | `domains/data_feed/` | 限频、分段、列名对齐、周期隔离 |
 | 4 | 扫描编排与推送 | `main.py`、`domains/notify/`、`domains/dashboard/`、`domains/common/` | 去重水位、闭合校验、mock 签名 |
 | 5 | 离线回测与评测 | `tools/` | 只读、口径标注、`--dry` 隔离 |
-| 6 | 配置与调度 | `config.yaml`、automation、plist | 阈值集中、prompt 只管执行 |
+| 6 | 配置与调度 | `config.yaml`、`domains/config/`、automation、plist | 阈值集中、prompt 只管执行；配置中心仅开放 symbols.mode 与阈值编辑，写回保注释+版本回滚 |
 
 ## 三·补 域间接口契约（2026-12-09 新增）
 

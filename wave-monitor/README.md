@@ -47,7 +47,7 @@ A 股 / 港股波段信号监控 + 本地模拟盘。在 60 分钟与日线两�
 | 手数 | 一手金额 > 4 万则只买一手；否则按整手加码到 **不超过** 4 万（2026-12-09 改，向下取整） |
 | 撮合 | 1 分钟线回溯，从下单时刻起找**最早触及时点**；收盘仍未触及才撤单 |
 | 二次校验 | 下单前重拉该根 K 线，收盘价偏离 > 0.1% 判定数据未定稿，放弃信号 |
-| 持仓退出 | 优先级 **R2** 累计亏损 ≥6% ＞ **R1** 收盘前 30 分钟持仓亏损 ≥4%（所有股票，含 A 股）＞ **R4** 自买点后高点回撤 ≥8% ＞ **R3** 满 5 个交易日收益 <3%；只卖 `available`。判定与阈值见 `sell_rules.py` / `trade.risk` |
+| 持仓退出 | 优先级 **R2** 累计亏损 ≥6% ＞ **R1** 收盘前 30 分钟持仓亏损 ≥4%（所有股票，含 A 股）＞ **R4** 自买点后高点回撤 ≥8% ＞ **R3** 满 5 个交易日收益 <3%；只卖 `available`。判定见 `sell_rules.py` / 阈值见 `config.yaml` 的 `sell_rules` |
 | 下单时段 | A 股 09:30–15:00、港股 09:30–16:00；其余轮次只推送 |
 
 退出依赖持仓新增的 `buy_date`（最近买点日）与 `peak_price`（买点后最高价）：买入/加仓时重置，老账本缺字段时 R3/R4 不触发。**MA7 穿越卖点仍独立于以上四条**。
@@ -79,30 +79,33 @@ cp config.example.yaml config.yaml   # 若已存在则跳过
 
 ## 5. 配置
 
-主要几项：
+顶层分组：`general` / `fetch` / `buy_filter`（买点过滤）/ `sell_rules`（风控 R1–R4）/ `backfill`（补单）/ `trade` / `kdj_score` / `periods` / `dedup` / `notify` / `symbols`。阈值集中在 `config.yaml`，判定逻辑见对应域。
 
 ```yaml
-indicator:
+buy_filter:                   # 买点过滤（原 indicator；条件为 AND，页面可拖拽排序）
   signal_mode: ma7            # cross / state / ma7，按周期可覆盖
   kdj_d_max: 36               # 买点要求 D < 36；0 = 关闭
   ma7_max_dev_pct: 0.0        # 追高过滤，已验证但暂未启用
   turnover_rel_min: 1.0       # 相对换手门（近 20 根中位倍数）
-trade:
-  enabled: true
-  symbols: []                 # 空 = 全部监测标的
-  order:
-    min_buy_amount: 10000     # 单笔最低金额
-    order_window: ["09:30", "15:00"]
-    order_window_hk: ["09:30", "16:00"]
-  risk:                       # 四条退出规则，优先级见 sell_rules.py
-    stop_loss_pct: 6.0        # R2
-    preclose_stop_pct: 4.0    # R1（所有股票收盘前 30 分钟，持仓亏损 ≥4%）
-    preclose_minutes: 30
-    preclose_hk_only: false
-    time_exit_days: 5         # R3
-    time_exit_min_profit_pct: 3.0
-    trail_drawdown_pct: 8.0   # R4
+sell_rules:                   # 四条退出规则（原 trade.risk），优先级见 sell_rules.py
+  stop_loss_pct: 6.0          # R2
+  preclose_stop_pct: 4.0      # R1（所有股票收盘前 30 分钟，持仓亏损 ≥4%）
+  time_exit_days: 5           # R3
+  trail_drawdown_pct: 8.0     # R4
+backfill:                     # 补单策略（外置原硬编码）
+  m60_buy: false
+  m60_sell: true
+  daily_buy: true
+  daily_sell: true
+  bypass_window: true
+symbols:
+  - code: "hk00700"
+    name: "腾讯集团"
+    period: "m60"
+    mode: trade              # trade=参与交易；observe=仅观察（不推送/不下单，看板单列涨跌）
 ```
+
+**配置中心（网页编辑）**：`.venv/bin/python -m domains.config.server`，浏览器打开 `http://127.0.0.1:8765`。改动下一轮扫描自动生效；仅 `symbols.mode` 可编辑，code/name/period 与密钥只读；每次保存生成版本，支持查看 diff 与一键回滚（详见 `domains/config/README.md`）。
 
 ## 6. 常用命令
 
@@ -167,4 +170,5 @@ python tools/backtest_filter.py --dim kdj_d --at 36 --no-base-filter
 | `domains/dashboard/` | 生成看板：`scan_log.py`（`output/扫描看板.html`）、`board_push.py`（刷腾讯文档，`update_board.sh`；matcher 成交后走 `push_board_throttled` 60s 防抖） |
 | `domains/notify/` | 企微推送：`notifier.py` |
 | `domains/common/` | 共享工具/状态/统计：`utils.py`（交易日、闭合校验、换手倍数）、`state_store.py`（去重）、`scan_lock.py`（并发锁）、`paper_report.py`（模拟盘统计） |
+| `domains/config/` | 配置中心：`server.py`（本地 HTTP）、`store.py`（定点写回+版本回滚）、`schema.py`（元数据）、`page.html` |
 | `tools/` | 标定与可视化脚本；`backtest_filter.py` 是过滤器回测入口（见下） |

@@ -100,10 +100,10 @@ class KdjScoreFilterTests(unittest.TestCase):
     def test_main_calculate_uses_configured_threshold(self):
         cfg = copy.deepcopy(main.load_config())
         # 本用例只验证打分门，先关掉会掩盖买点的其他门
-        cfg["indicator"].update(kdj_d_max=0.0, buy_close_pos_min=0.0,
+        cfg["buy_filter"].update(kdj_d_max=0.0, buy_close_pos_min=0.0,
                                 ma7_max_dev_pct=0.0, kdj_score_min=8)
         cfg_off = copy.deepcopy(cfg)
-        cfg_off["indicator"]["kdj_score_min"] = 0
+        cfg_off["buy_filter"]["kdj_score_min"] = 0
         with patch.object(main, "load_score_config", return_value=KdjScoreConfig()):
             base = main.calculate(self.df, cfg_off, "m60")
             gated = main.calculate(self.df, cfg, "m60")
@@ -117,7 +117,7 @@ class KdjScoreFilterTests(unittest.TestCase):
         for name in ("config.yaml", "config.example.yaml"):
             with self.subTest(name=name):
                 cfg = yaml.safe_load((PROJECT_DIR / name).read_text(encoding="utf-8"))
-                value = cfg["indicator"]["kdj_score_min"]
+                value = cfg["buy_filter"]["kdj_score_min"]
                 self.assertIsInstance(value, (int, float))
                 self.assertGreaterEqual(value, 0)
 

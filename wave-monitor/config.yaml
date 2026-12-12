@@ -21,7 +21,7 @@ fetch:
   backoff_seconds: [1, 3, 8]
   history_bars: 120
 
-indicator:
+buy_filter:
   # 官方两个系数只有比值有意义：rho = k2 / k1，是 MA7/MA13 的穿越阈值
   # rho < 1 偏多（金叉提前、死叉滞后）；rho > 1 偏空
   rho: 1.000                    # 默认买入阈值 k2/k1
@@ -173,30 +173,6 @@ trade:
     quote_fail_limit: 3       # 连续取价失败多少个 tick 后本轮退出
     board_push_debounce_seconds: 60  # matcher 成交后刷看板的防抖窗口（秒）；
                                      # 扫描轮有买卖点不受此约束，只合并极短时间内多笔成交
-  risk:
-    # 四条退出规则（2026-12-06 用户拍板，替换旧「6% 止损 + 盘前 4%」两条）
-    # 判定与优先级见 sell_rules.py；收盘前窗口由 preclose_minutes 从收盘时刻倒推。
-    # 阈值来自 3 年 256 买点只读测算：5日+8% 组合均收益最高、大赢家只 -1。
-    # 卖单未收盘就每轮持续检查：可成交则等、卖不掉则撤旧按新价重挂，成交后才停。
-    # 2026-12-06 用户追加：R1 改为「所有股票（含 A 股）收盘前 30 分钟持仓亏损≥4%」，
-    #   基准为持仓摊薄成本（非当日买入价），A 股 T+1 冻结部分不可卖、通知说明。
-    stop_loss_pct: 6.0              # R2 累计亏损 ≥6%（本轮该标的无买点）
-    r2_enabled: false               # 2026-12-10 用户要求：禁用 R2；实盘/重放共用同一开关，重开改 true
-    preclose_stop_pct: 4.0          # R1 收盘前 30 分钟持仓亏损 ≥4%
-    preclose_minutes: 30            # 收盘前窗口：港 15:30-16:00 / A 14:30-15:00
-    preclose_hk_only: false         # R1 覆盖所有股票；true 则仅港股
-    time_exit_days: 5               # R3 距最近买点满 5 个交易日
-    time_exit_min_profit_pct: 3.0   # R3 且收益 <3%（含亏损）退出
-    trail_drawdown_pct: 8.0         # R4 自买点后高点回撤 ≥8% 退出
-    preclose_cn: ["14:30", "15:00"] # 兼容/展示；preclose_minutes<=0 时作回退
-    preclose_hk: ["15:30", "16:00"]
-    # MA7 卖出模式（2026-12-07 用户改：按周期选）
-    #   immediate = 下穿当根即卖（m60 短周期，快进快出）
-    #   confirm   = 下穿后确认一根（daily 长周期，减少假卖点）
-    ma7_confirm: true                # 确认一根机制总开关（false=全周期下穿即卖）
-    ma7_mode_by_period:              # 按周期选模式（只在 ma7_confirm=true 时生效）
-      m60: "immediate"
-      daily: "confirm"
   fee:
     commission_rate: 0.0003
     commission_min: 5.0
@@ -208,99 +184,162 @@ trade:
 #   period: "m60"    → 只跑 60 分钟，日线轮跳过（收盘后不产生日线信号）
 #   period: "daily"  → 只跑日线，m60 轮跳过（收盘后出信号，次日开盘前补单）
 #   省略 = both（两个周期都跑）是旧默认值，现仅作向后兼容，本清单不再使用。
+sell_rules:
+  # 四条退出规则（2026-12-06 用户拍板，替换旧「6% 止损 + 盘前 4%」两条）
+  # 判定与优先级见 sell_rules.py；收盘前窗口由 preclose_minutes 从收盘时刻倒推。
+  # 阈值来自 3 年 256 买点只读测算：5日+8% 组合均收益最高、大赢家只 -1。
+  # 卖单未收盘就每轮持续检查：可成交则等、卖不掉则撤旧按新价重挂，成交后才停。
+  # 2026-12-06 用户追加：R1 改为「所有股票（含 A 股）收盘前 30 分钟持仓亏损≥4%」，
+  #   基准为持仓摊薄成本（非当日买入价），A 股 T+1 冻结部分不可卖、通知说明。
+  stop_loss_pct: 6.0              # R2 累计亏损 ≥6%（本轮该标的无买点）
+  r2_enabled: false               # 2026-12-10 用户要求：禁用 R2；实盘/重放共用同一开关，重开改 true
+  preclose_stop_pct: 4.0          # R1 收盘前 30 分钟持仓亏损 ≥4%
+  preclose_minutes: 30            # 收盘前窗口：港 15:30-16:00 / A 14:30-15:00
+  preclose_hk_only: false         # R1 覆盖所有股票；true 则仅港股
+  time_exit_days: 5               # R3 距最近买点满 5 个交易日
+  time_exit_min_profit_pct: 3.0   # R3 且收益 <3%（含亏损）退出
+  trail_drawdown_pct: 8.0         # R4 自买点后高点回撤 ≥8% 退出
+  preclose_cn: ["14:30", "15:00"] # 兼容/展示；preclose_minutes<=0 时作回退
+  preclose_hk: ["15:30", "16:00"]
+  # MA7 卖出模式（2026-12-07 用户改：按周期选）
+  #   immediate = 下穿当根即卖（m60 短周期，快进快出）
+  #   confirm   = 下穿后确认一根（daily 长周期，减少假卖点）
+  ma7_confirm: true                # 确认一根机制总开关（false=全周期下穿即卖）
+  ma7_mode_by_period:              # 按周期选模式（只在 ma7_confirm=true 时生效）
+    m60: "immediate"
+    daily: "confirm"
+
+# 补单策略（外置原 main.py 硬编码；默认行为与改前一致）
+backfill:
+  m60_buy: false              # m60 买点未成交不补单（原硬编码）
+  m60_sell: true              # m60 卖点次日补单（原硬编码）
+  daily_buy: true             # 日线买点次日补单（原硬编码）
+  daily_sell: true            # 日线卖点次日补单（原硬编码）
+  bypass_window: true         # 补单跳过下单时段检查（原 bypass_window=True）
+
 symbols:
   # 港股（必须显式 hk 前缀；恒指相关标的收盘 16:00，晚于 A 股）
   - code: "hk00700"
     name: "腾讯集团"
     period: "m60"
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "hk00772"
     name: "阅文集团"
     period: "m60"
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "hk01810"
     name: "小米集团-W"
     period: "m60"
   # A 股 · 沪市
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "601318"
     name: "中国平安"
     period: "m60"
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "601899"
     name: "紫金矿业"
     period: "m60"
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "601012"
     name: "隆基绿能"
     period: "m60"         # 2026-12-10 用户改：全部标的统一走 m60 交易
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "603259"
     name: "药明康德"
     period: "m60"         # 2026-12-10 用户改：全部标的统一走 m60 交易
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "603986"
     name: "兆易创新"
     period: "m60"         # 2026-12-10 用户改：全部标的统一走 m60 交易
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "600760"
     name: "中航沈飞"
     period: "m60"
   # A 股 · 深市
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "000333"
     name: "美的集团"
     period: "m60"
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "001337"
     name: "四川黄金"
     period: "m60"
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "001979"
     name: "招商蛇口"
     period: "m60"
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "300251"
     name: "光线传媒"
     period: "m60"
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "300308"
     name: "中际旭创"
     period: "m60"         # 2026-12-10 用户改：全部标的统一走 m60 交易
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "300750"
     name: "宁德时代"
     period: "m60"
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "300085"
     name: "银之杰"
     period: "m60"
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "302132"
     name: "中航成飞"
     period: "m60"
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "002261"
     name: "拓维信息"
     period: "m60"
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "002180"
     name: "奔图科技"
     period: "m60"
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "002594"
     name: "比亚迪"
     period: "m60"         # 2026-12-10 用户改：全部标的统一走 m60 交易
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "002460"
     name: "赣锋锂业"
     period: "m60"         # 2026-12-10 用户改：全部标的统一走 m60 交易
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "002202"
     name: "金风科技"
     period: "m60"
   # A 股 · 科创板
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "688256"
     name: "寒武纪"
     period: "m60"
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "688836"
     name: "宇树科技"
     period: "m60"
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "688347"
     name: "华虹宏力"
     period: "m60"
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "688017"
     name: "绿的谐波"
     period: "m60"
   # ETF（5 开头走上交所，159 开头走深交所）
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "159530"
     name: "机器人ETF易方达"
     period: "m60"
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "513180"
     name: "恒生科技ETF"
     period: "m60"
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "589100"
     name: "科创芯片ETF国泰"
     period: "m60"
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "589720"
     name: "科创创新药ETF国泰"
     period: "m60"
+    mode: trade              # observe=仅观察不出信号；trade=参与交易

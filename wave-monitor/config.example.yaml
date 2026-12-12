@@ -14,7 +14,7 @@ fetch:
   backoff_seconds: [1, 3, 8]
   history_bars: 120         # 每次取最近 N 根 K 线；westock m60 近 1 个月约 60 根
 
-indicator:
+buy_filter:
   # 关键：两个系数只有比值 rho = k2/k1 有意义，同比例缩放不改变任何信号。
   # 判据等价于 MA7/MA13 穿越 rho：rho<1 偏多，rho>1 偏空。
   rho: 1.000                  # 默认买入阈值 k2/k1
@@ -68,17 +68,27 @@ notify:
 
 trade:                      # 模拟盘；四条退出规则的判定与优先级见 sell_rules.py
   enabled: false            # 模板默认关闭，复制后按需要开启
-  risk:
-    stop_loss_pct: 6.0              # R2 累计亏损 ≥6%
-    preclose_stop_pct: 4.0          # R1 港股收盘前当日买入跌 ≥4%
-    preclose_minutes: 30            # 收盘前窗口长度
-    preclose_hk_only: false         # R1 覆盖所有股票；true 则仅港股
-    time_exit_days: 5               # R3 满 5 个交易日
-    time_exit_min_profit_pct: 3.0   # R3 收益 <3% 退出
-    trail_drawdown_pct: 8.0         # R4 高点回撤 ≥8% 退出
+sell_rules:
+  stop_loss_pct: 6.0              # R2 累计亏损 ≥6%
+  preclose_stop_pct: 4.0          # R1 港股收盘前当日买入跌 ≥4%
+  preclose_minutes: 30            # 收盘前窗口长度
+  preclose_hk_only: false         # R1 覆盖所有股票；true 则仅港股
+  time_exit_days: 5               # R3 满 5 个交易日
+  time_exit_min_profit_pct: 3.0   # R3 收益 <3% 退出
+  trail_drawdown_pct: 8.0         # R4 高点回撤 ≥8% 退出
+
+
+# 补单策略（外置原 main.py 硬编码；默认行为与改前一致）
+backfill:
+  m60_buy: false              # m60 买点未成交不补单（原硬编码）
+  m60_sell: true              # m60 卖点次日补单（原硬编码）
+  daily_buy: true             # 日线买点次日补单（原硬编码）
+  daily_sell: true            # 日线卖点次日补单（原硬编码）
+  bypass_window: true         # 补单跳过下单时段检查（原 bypass_window=True）
 
 symbols:                    # 多只自选股；代码 6 位字符串
   - code: "300750"
     name: "宁德时代"
   # - code: "600519"
   #   name: "贵州茅台"
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
