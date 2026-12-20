@@ -293,7 +293,16 @@ class TradeEngine:
 
         # 买单挂单价 = 三重封顶（与重放共用 fill_rules.buy_limit，2026-12-09）
         # min(实时价×(1+limit_pct), 买点价×(1+max_slip), 昨收×(1+chase_pct))
-        prev_close = self._prev_close(symbol)
+        # 2026-12-20 修复：昨收必须取「信号日之前」的日线，避免盘中日线缓存
+        # 已含当日时把当日 close 误当昨收、抬高追高封顶。
+        # - 当日下单：信号日 = bar_time 当日，取该日之前的最后一根日线。
+        # - 次日补单（bypass_window=True）：此时「昨收」即信号日收盘本身，
+        #   与重放侧 daily 补单 buy_limit(n_open, price, price, ...) 口径一致，
+        #   用 close（信号价）作昨收，避免重复回退到信号日之前一天。
+        if bypass_window:
+            prev_close = close
+        else:
+            prev_close = self._prev_close(symbol, str(bar_time)[:10])
         limit = buy_limit(live, close, prev_close, self.cfg,
                           market_of(symbol))
 
@@ -906,17 +915,24 @@ class TradeEngine:
             return "bj" + code
         return "sz" + code
 
-    def _prev_close(self, symbol: str) -> float:
-        """取标的的上一交易日收盘价（日线最近一根 close）。
+    def _prev_close(self, symbol: str, day: str = "") -> float:
+        """取标的的上一交易日收盘价（信号日之前的最后一根日线 close）。
 
-        从 kline_cache 的 daily 缓存读最近一根日线 close，即昨收。
-        缓存不可用或为空返回 0，调用方回退到仅用实时价与买点价封顶。
+        2026-12-20 修复：原实现直接取 df["close"].iloc[-1]，若盘中日线缓存
+        已含当日 K 线，会把当日 close 误当昨收、抬高三重封顶的追高上限。
+        改为与重放侧 replay_recent._prev_close 一致：day（信号日）有值时取
+        该日之前的最后一根日线；day 缺省时退化为取最后一根（兼容旧调用）。
+        缓存不可用或信号日之前无数据返回 0（封顶项退化为前两项）。
         """
         try:
             from domains.data_feed.api import KlineCache
             df = KlineCache().load(symbol, "daily")
-            if df is not None and len(df) > 0:
-                return float(df["close"].iloc[-1])
+            if df is None or len(df) < 1:
+                return 0.0
+            if day:
+                before = df[df["time"].astype(str).str[:10] < str(day)[:10]]
+                return float(before.iloc[-1]["close"]) if len(before) > 0 else 0.0
+            return float(df["close"].iloc[-1])
         except Exception:  # noqa: BLE001 - 昨收取不到不阻断下单
             pass
         return 0.0

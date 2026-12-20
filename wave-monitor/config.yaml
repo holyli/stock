@@ -88,6 +88,21 @@ kdj_score:
       fresh_bars: 1
       far_bars: 5
 
+# 抛物线 SAR（domains/sar/；工具 tools/sar_signal_table.py 用，不参与买卖点判定）
+sar:
+  af_start: 0.02        # 初始加速因子
+  af_step: 0.02         # EP 创新高/新低时每次递增
+  af_max: 0.2           # 加速因子上限
+  by_period:            # 按级别覆盖；缺省用上面的全局值，两级别默认同参
+    m60:
+      af_start: 0.02
+      af_step: 0.02
+      af_max: 0.2
+    daily:
+      af_start: 0.02
+      af_step: 0.02
+      af_max: 0.2
+
 periods:
   # 日线与 60 分钟彻底分离；定时全部优先 WorkBuddy automation 驱动， 3分钟后用launchd兜底
   #   60 分钟：交易日 10:45 / 11:45 / 14:15 / 16:45

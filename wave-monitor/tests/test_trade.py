@@ -156,7 +156,7 @@ class LimitPriceTests(unittest.TestCase):
         eng = TradeEngine(self.cfg, None, store=self.store)
         eng._price_cache = {"300750": live}      # 跳过真实行情请求
         # 2026-12-08 三重封顶：_prev_close 默认不阻断（返回 0 → 仅用前两项）
-        eng._prev_close = lambda symbol: (prev_close if prev_close is not None else 0.0)
+        eng._prev_close = lambda symbol, day="": (prev_close if prev_close is not None else 0.0)
         return eng.on_signal({"symbol": "300750", "period": "m60",
                               "signal": side, "close": close},
                              "2026-12-02 14:00")
@@ -925,6 +925,81 @@ class ReplayBuyCapTests(unittest.TestCase):
             {"close": [700.0, 700.99]})})
         self.assertAlmostEqual(_prev_close(c, "688836"), 700.99, places=6)
         self.assertEqual(_prev_close(FakeCache({}), "688836"), 0.0)
+
+
+class PrevCloseDayTests(unittest.TestCase):
+    """昨收取数必须排除信号日当日 K 线（2026-12-20 修复）。
+
+    盘中日线缓存已含当日时，若直接取 iloc[-1] 会把当日 close 误当昨收、
+    抬高三重封顶的追高上限。修复后取「信号日之前」的最后一根日线。
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        from unittest.mock import patch
+        import pandas as pd
+        self.pd = pd
+        # 日线缓存含当日（12-18）以及前两日
+        self.df = pd.DataFrame({
+            "time": pd.to_datetime(["2026-12-16", "2026-12-17", "2026-12-18"]),
+            "close": [200.0, 206.73, 205.3],
+        })
+        patcher = patch("domains.data_feed.api.KlineCache")
+        mock_cls = patcher.start()
+        mock_cls.return_value.load.return_value = self.df
+        self.addCleanup(patcher.stop)
+
+    def _engine(self):
+        from domains.order_exec.api import TradeEngine
+        cfg = {"trade": {"enabled": True, "initial_cash": 100000,
+                         "symbols": ["300750"], "lot_size": {"default": 100},
+                         "order": {"limit_pct": 0.002, "max_slip_pct": 0.01}}}
+        return TradeEngine(cfg, None, store=OrderStore(Path(self._tmp.name)))
+
+    def test_prev_close_excludes_signal_day(self):
+        """给信号日 → 取该日之前的最后一根（12-17=206.73），不取当日 205.3。"""
+        eng = self._engine()
+        self.assertAlmostEqual(eng._prev_close("300750", "2026-12-18"), 206.73, places=6)
+
+    def test_prev_close_no_day_keeps_last(self):
+        """缺省 day → 兼容旧行为，取最后一根 205.3。"""
+        eng = self._engine()
+        self.assertAlmostEqual(eng._prev_close("300750"), 205.3, places=6)
+
+    def test_prev_close_day_before_all_returns_zero(self):
+        """信号日早于所有缓存 → 返回 0（封顶项退化为前两项）。"""
+        eng = self._engine()
+        self.assertEqual(eng._prev_close("300750", "2026-12-01"), 0.0)
+
+    def test_buy_signal_uses_prev_day_not_today(self):
+        """当日买单：当日 close 高于前日时，limit 不被当日 close×1.03 抬高。
+
+        live=signal=205.3（当日），真实昨收=206.73（前日）。
+        三重封顶：min(205.3×1.002, 205.3×1.01, 206.73×1.03)。
+        若误用当日 205.3 作昨收，第三项=205.3×1.03=211.459（更松），
+        但前两项本就≤207.353，故第三项无论如何都不是最紧——本例验证
+        _prev_close 被调用时传入了信号日（通过 mock 断言），而非取 iloc[-1]。
+        """
+        from unittest.mock import patch
+        eng = self._engine()
+        eng._price_cache = {"300750": 205.3}
+        with patch.object(eng, "_prev_close", wraps=eng._prev_close) as spy:
+            eng.on_signal({"symbol": "300750", "period": "m60",
+                           "signal": "BUY", "close": 205.3},
+                          "2026-12-18 14:00")
+        spy.assert_called_once_with("300750", "2026-12-18")
+
+    def test_backfill_uses_signal_close_as_prev(self):
+        """次日补单：昨收取信号价本身（对齐重放侧），不调 _prev_close。"""
+        from unittest.mock import patch
+        eng = self._engine()
+        eng._price_cache = {"300750": 205.3}
+        with patch.object(eng, "_prev_close", wraps=eng._prev_close) as spy:
+            eng.on_signal({"symbol": "300750", "period": "daily",
+                           "signal": "BUY", "close": 200.0,
+                           "time": "2026-12-17 00:00"},
+                          "2026-12-17 00:00", bypass_window=True)
+        spy.assert_not_called()
 
 
 class RefillCancelledSellsTests(unittest.TestCase):

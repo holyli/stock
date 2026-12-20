@@ -49,6 +49,21 @@ kdj_score:
       fresh_bars: 1
       far_bars: 5
 
+# 抛物线 SAR（domains/sar/；不参与买卖点判定）
+sar:
+  af_start: 0.02
+  af_step: 0.02
+  af_max: 0.2
+  by_period:
+    m60:
+      af_start: 0.02
+      af_step: 0.02
+      af_max: 0.2
+    daily:
+      af_start: 0.02
+      af_step: 0.02
+      af_max: 0.2
+
 periods:
   # 两个周期彻底分离：60 分钟按盘中时点跑，日线 18:30 单独跑一次，互不代取行情
   m60:

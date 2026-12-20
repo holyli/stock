@@ -32,6 +32,7 @@
 | `domains/data_feed/` | ① 获取数据：`fetcher.py`、`kline_cache.py`、`warm_cache.py` | `api.py` 导出 `MarketFetcher`/`KlineCache` |
 | `domains/signals/` | ②③ 买卖点生成 + 买点过滤：`indicator.py` | `api.py` 导出 `compute_indicators`/`latest_signal` |
 | `domains/kdj_score/` | KDJ 金叉临近度打分（−10~+10，纯函数、只回溯；已接入买点过滤，分数由编排层传入） | `api.py` 导出 `score_at`/`score_series`/`load_score_config` |
+| `domains/sar/` | 指定级别（m60/daily）的 Wilder 抛物线 SAR（纯函数、只回溯，不参与买卖点判定；供 `tools/sar_signal_table.py` 出交叉表） | `api.py` 导出 `sar_at`/`sar_series`/`load_sar_config` |
 | `domains/risk_exit/` | ④ 风控卖点：`sell_rules.py`（判定）、`risk_engine.py`（执行） | `api.py` 导出 `evaluate_risk`/`signal_sell_mask` |
 | `domains/order_exec/` | ⑤ 下单：`trade_engine.py`、`order_store.py`、`pending_signals.py` | `api.py` 导出 `TradeEngine`/`OrderStore`/`buy_qty` |
 | `domains/matching/` | ⑥ 撮合交易：`fill_rules.py`、`matcher.py`、`broker/` | `api.py` 导出 `PaperBroker`/`judge_fill`/`run_matcher` |
@@ -40,7 +41,7 @@
 | `domains/notify/` | 支撑·推送：`notifier.py` | `api.py` 导出 `Notifier` |
 | `domains/common/` | 支撑·共享：`utils.py`、`state_store.py`、`scan_lock.py`、`paper_report.py` | `api.py` 导出 `load_config`/`StateStore`/`ScanLock` |
 | `domains/config/` | 支撑·配置中心：`server.py`（本地 HTTP）、`store.py`（定点写回/版本）、`schema.py`（元数据）、`page.html` | `api.py` 导出 `build_schema`/`read_config`/`apply_changes`/`history`/`rollback_to`/`serve` |
-| `tools/` | 离线评测与运维：`replay_recent.py`、`backtest_filter.py`、`backtest.py` 等 | 只读工具不得写账本 |
+| `tools/` | 离线评测与运维：`replay_recent.py`、`backtest_filter.py`、`backtest.py`、`sar_signal_table.py`（买卖点×日线SAR交叉表，只读缓存、只写 `output/` 新 HTML；`--no-buy-filter` 可只看不过滤买点，卖点口径不变）等 | 只读工具不得写账本 |
 | `tests/` | `unittest`，当前 **323 例** | 基线随重构更新 |
 | `config.yaml` / `config.example.yaml` | 生效配置 / 模板 | 分类名单是回测产物 |
 | `data/` `logs/` `output/` | 运行时产物 | `.gitignore` 已排除 |

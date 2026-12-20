@@ -31,6 +31,7 @@
 | 11 | git 提交 | 不得把会话累积的历史未提交改动混入本任务提交；提交前逐文件审阅 diff |
 | 12 | **跨域 import 造成循环/散乱** | 跨域优先走 `domains/<域>/api.py`；因循环依赖需用完整路径的（如 order_exec→matching/common/notify/risk_exit 实现），必须保持依赖方向无环。编排层（main.py）/tools/tests 一律走 api。见 `rules/architecture.md` 三·补 |
 | 13 | **域 README 未同步** | 改域逻辑必须同步该域 `domains/<域>/README.md` 的变更记录；提交前检查项，缺失即拒绝提交 |
+| 14 | **sar 域不参与判定** | `domains/sar/` 只做离线 SAR 计算（供 `tools/sar_signal_table.py` 出交叉表），禁止接入 `compute_indicators` 的 buy/sell 或风控判定；`sar_signal_table.py` 只读缓存、只写 `output/` 新 HTML |
 
 ## 三、违规处置
 

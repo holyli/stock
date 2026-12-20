@@ -19,7 +19,7 @@ from domains.common.utils import sh_now, trading_day_status
 PROJECT_DIR = Path(__file__).resolve().parents[2]  # 项目根（utils 在 domains/common/ 下）
 HISTORY = PROJECT_DIR / "logs" / "scan_history.jsonl"
 # 看板「设置」按钮跳转地址；cloudflared 固定域名确定后改这一处即可（2026-12-12）
-SETTINGS_URL = "https://conclusions-delays-drove-dsl.trycloudflare.com"
+SETTINGS_URL = "https://products-develop-rooms-held.trycloudflare.com"
 BOARD = PROJECT_DIR / "output" / "扫描看板.html"
 KEEP_DAYS = 30         # 看板最多展示最近 30 天（约一个月）有数据的记录
 MAX_LINES = 800        # JSONL 超过这个行数时截断重写，避免无限增长
