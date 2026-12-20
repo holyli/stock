@@ -21,6 +21,7 @@ from domains.order_exec.api import OrderStore  # noqa: E402
 from domains.common.api import (  # noqa: E402
     current_holding_days, daily_pnl, realized, summary,
 )
+from domains.common.paper_report import _replay_net_values  # noqa: E402
 
 
 def _fill(oid: str, side: Side, qty: int, price: float, fee: float,
@@ -216,6 +217,48 @@ class DailyPnlTests(unittest.TestCase):
                       as_of=date(2026, 12, 1))
         self.assertIsNone(d["2026-12-01"]["float"])
         self.assertIsNone(d["2026-12-01"]["total"])
+
+
+class NetValueReplayTests(unittest.TestCase):
+    """区间收益：净值快照不足时用订单流+日线回算的历史净值补齐。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.store = OrderStore(Path(self._tmp.name))
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_replay_net_values_matches_account_on_last_day(self):
+        """回算末日净值与账面净值一致；早于首笔订单不输出。"""
+        self.store.append(_fill("b", Side.BUY, 100, 10.0, 0.0,
+                                "2026-12-01 10:00:00"))
+        self.store.append(_fill("s", Side.SELL, 40, 12.0, 0.0,
+                                "2026-12-08 10:00:00"))
+        closes = {"603259": {
+            "2026-11-25": 9.0, "2026-12-01": 10.0, "2026-12-08": 12.0,
+        }}
+        h = _replay_net_values(self.store, closes)
+        self.assertNotIn("2026-11-25", h)          # 首笔订单前不输出
+        self.assertAlmostEqual(h["2026-12-01"], 1.0, places=6)
+        # 12-08：现金回笼 480，余 60 股市值 720，投入 1000 → 净值 1.2
+        self.assertAlmostEqual(h["2026-12-08"], 1.2, places=6)
+
+    def test_periods_use_replay_when_snapshots_missing(self):
+        """快照只有今天时，week/month 由回算补齐，year 仍数据不足。"""
+        from datetime import timedelta
+        buy_day = (date.today() - timedelta(days=60)).isoformat()
+        week_day = (date.today() - timedelta(days=3)).isoformat()
+        month_day = (date.today() - timedelta(days=40)).isoformat()
+        self.store.append(_fill("b", Side.BUY, 100, 10.0, 0.0,
+                                f"{buy_day} 10:00:00"))
+        closes = {"603259": {buy_day: 10.0, month_day: 11.0, week_day: 12.0}}
+        with_snaps = summary(self.store, closes=closes)["periods"]
+        without = summary(self.store)["periods"]
+        self.assertIsNotNone(with_snaps[0]["value"])   # 近一周
+        self.assertIsNotNone(with_snaps[1]["value"])   # 近一月
+        self.assertIsNone(with_snaps[2]["value"])      # 近一年仍不足
+        self.assertEqual([p["value"] for p in without], [None, None, None])
 
 
 if __name__ == "__main__":

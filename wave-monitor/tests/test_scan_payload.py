@@ -95,5 +95,26 @@ class ScanPayloadTests(unittest.TestCase):
         self.assertEqual(self.payloads[0]["ma7_dev_warn_pct"], 0.0)
 
 
+class SignalStatusTextTests(unittest.TestCase):
+    def test_unplaced_sell_shows_trade_note(self):
+        """未挂单卖点带上执行引擎给出的原因，不再只显示笼统「未挂单」。"""
+        from domains.dashboard import scan_log
+
+        h = {"code": "600760", "period": "m60", "bar": "2026-12-14 11:30",
+             "signal": "SELL", "status": "已推送",
+             "trade_note": "全部被 T+1 冻结"}
+        with mock.patch.dict(scan_log._ORDER_BY_IDEM, {}, clear=True):
+            self.assertEqual(scan_log._signal_status_text(h),
+                             "未挂单·全部被 T+1 冻结")
+
+    def test_unplaced_sell_without_note_keeps_legacy_text(self):
+        from domains.dashboard import scan_log
+
+        h = {"code": "600760", "period": "m60", "bar": "2026-12-14 11:30",
+             "signal": "SELL", "status": "已推送"}
+        with mock.patch.dict(scan_log._ORDER_BY_IDEM, {}, clear=True):
+            self.assertEqual(scan_log._signal_status_text(h), "未挂单")
+
+
 if __name__ == "__main__":
     unittest.main()

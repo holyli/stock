@@ -260,24 +260,29 @@ def _scan(cfg: dict, logger: logging.Logger, symbols: list[dict],
 
                 logger.info("%s %s 命中 %s @ %s 价格 %.2f", code, period,
                             sig["signal"], bar_time, sig["close"])
+                trade_note = ""
                 if trader:
                     try:
                         trader.on_signal(payload, bar_time)
                     except Exception as exc:  # noqa: BLE001 - 下单失败不影响推送
                         logger.exception("模拟盘下单失败 %s %s: %s", code, period, exc)
+                    # 未挂单原因（无持仓 / T+1 冻结 / 非交易时段）随信号落档，
+                    # 看板上显示「未挂单·原因」而不是空白（2026-12-14 用户）。
+                    trade_note = trader.take_signal_note(
+                        code, period, bar_time, sig["signal"])
                 if notifier.send_signal(payload):
                     store.mark(code, period, bar_time, sig["signal"])
                     pushed += 1
                     items.append(dict(code=code, name=name, period=period, bar=bar_time,
                                       signal=sig["signal"], state=sig["state"],
                                       close=sig["close"], ma7=sig.get("ma7"),
-                                      status="已推送"))
+                                      trade_note=trade_note, status="已推送"))
                 else:
                     failures.append(f"{name}({code}) {PERIOD_LABELS[period]} 推送失败")
                     items.append(dict(code=code, name=name, period=period, bar=bar_time,
                                       signal=sig["signal"], state=sig["state"],
                                       close=sig["close"], ma7=sig.get("ma7"),
-                                      status="失败：推送失败"))
+                                      trade_note=trade_note, status="失败：推送失败"))
             except Exception as exc:  # noqa: BLE001 - 单标的失败不影响其他
                 logger.exception("%s %s 处理失败: %s", code, period, exc)
                 failures.append(f"{name}({code}) {PERIOD_LABELS[period]} 行情失败: {exc}")

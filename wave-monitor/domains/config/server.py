@@ -16,6 +16,7 @@ import sys
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, quote, urlparse
 
 from domains.config import auth, store
 from domains.config.schema import build_schema
@@ -29,13 +30,41 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass  # 精简日志，不写每条静态请求
 
+    def _diag(self) -> None:
+        """排障用访问日志：记录每个请求的路径/Cookie/转发头/鉴权结果。"""
+        try:
+            from domains.common.utils import PROJECT_DIR
+            path = (PROJECT_DIR / "logs" / "config_access.log")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            cookie_present = bool(self._session())
+            xfp = self.headers.get("X-Forwarded-Proto", "-")
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(f"{self.command} {self.path} "
+                         f"cookie={cookie_present} xfp={xfp} "
+                         f"authed={self._authed()}\n")
+        except Exception:  # noqa: BLE001 - 日志绝不干扰请求
+            pass
+
     # ---------- 响应工具 ----------
+    def _cors_headers(self):
+        """允许同源/隧道场景下的 fetch POST（application/json + 自定义头会触发预检）。
+
+        同源请求本不需要 CORS，但部分浏览器/嵌入环境会把 trycloudflare 域视为跨源，
+        缺少预检响应会导致 POST 在发出前就 Failed to fetch。
+        """
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers",
+                         "Content-Type, X-CSRF-Token, Cookie")
+        self.send_header("Access-Control-Max-Age", "600")
+
     def _send(self, code: int, body: bytes, ctype: str = "application/json; charset=utf-8",
               headers: dict | None = None):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self._cors_headers()
         for k, v in (headers or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -45,6 +74,24 @@ class Handler(BaseHTTPRequestHandler):
         self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"),
                    headers=headers)
 
+    def _redirect(self, location: str, headers: dict | None = None):
+        """302 导航跳转：用于表单登录回退通道（不依赖前端 fetch）。"""
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self._cors_headers()
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+
+    def do_OPTIONS(self):
+        """CORS 预检：浏览器对 JSON/自定义头 POST 先发 OPTIONS，必须 204 响应。"""
+        self.send_response(204)
+        self.send_header("Content-Length", "0")
+        self._cors_headers()
+        self.end_headers()
+
     def _err(self, msg: str, code: int = 400):
         self._json({"ok": False, "error": msg}, code)
 
@@ -52,8 +99,17 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length", 0) or 0)
         if not n:
             return {}
+        raw = self.rfile.read(n)
+        ctype = self.headers.get("Content-Type", "")
+        # 表单登录回退通道：application/x-www-form-urlencoded
+        if "x-www-form-urlencoded" in ctype:
+            try:
+                parsed = parse_qs(raw.decode("utf-8"), keep_blank_values=True)
+                return {k: v[0] for k, v in parsed.items()}
+            except UnicodeDecodeError:
+                return {}
         try:
-            return json.loads(self.rfile.read(n).decode("utf-8"))
+            return json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             return {}
 
@@ -61,12 +117,21 @@ class Handler(BaseHTTPRequestHandler):
         return self.client_address[0] if self.client_address else "unknown"
 
     def _session(self) -> str | None:
+        # 优先从 Cookie 读；浏览器环境若拦截/不回传 Cookie，则回退到 URL 参数 ?t=
+        # （表单登录成功后 302 到 /?t=<token>，仅依赖导航请求）。
         raw = self.headers.get("Cookie", "")
         try:
             cookie = SimpleCookie()
             cookie.load(raw)
             morsel = cookie.get(auth.SESSION_COOKIE)
-            return morsel.value if morsel else None
+            if morsel and morsel.value:
+                return morsel.value
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            qs = parse_qs(urlparse(self.path).query)
+            token = (qs.get("t") or [None])[0]
+            return token if token else None
         except Exception:  # noqa: BLE001
             return None
 
@@ -80,11 +145,25 @@ class Handler(BaseHTTPRequestHandler):
     # ---------- GET ----------
     def do_GET(self):
         path = self.path.split("?", 1)[0]
+        self._diag()
         # 页面本身不过滤（前端负责显示登录框）；所有 API 必须登录
         if path in ("/", "/index.html"):
             if not PAGE_PATH.exists():
                 return self._err("页面文件缺失", 500)
-            return self._send(200, PAGE_PATH.read_bytes(), "text/html; charset=utf-8")
+            html = PAGE_PATH.read_text(encoding="utf-8")
+            # 已登录时把 schema/csrf 内联进页面：前端无需 fetch /api/config 即可渲染，
+            # 规避部分浏览器环境对 XHR/fetch 的拦截（导航请求不受影响）。
+            if self._authed():
+                session = self._session()
+                inline = {
+                    "ok": True,
+                    "schema": build_schema(store.read_config()),
+                    "csrf_token": auth.csrf_token(session),
+                }
+                payload = json.dumps(inline, ensure_ascii=False).replace("<", "\\u003c")
+                tag = f'<script id="boot-data" type="application/json">{payload}</script>'
+                html = html.replace("</body>", tag + "</body>")
+            return self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
         if not self._authed():
             return self._err("未登录", 401)
         if path == "/api/config":
@@ -102,6 +181,7 @@ class Handler(BaseHTTPRequestHandler):
     # ---------- POST ----------
     def do_POST(self):
         path = self.path.split("?", 1)[0]
+        self._diag()
         body = self._body()
 
         # 登录：唯一免鉴权接口
@@ -118,8 +198,31 @@ class Handler(BaseHTTPRequestHandler):
             secure = "; Secure" if self._is_https() else ""
             cookie = (f"{auth.SESSION_COOKIE}={session}; HttpOnly; SameSite=Strict"
                       f"{secure}; Path=/; Max-Age={auth.SESSION_TTL}")
-            return self._json({"ok": True, "csrf_token": auth.csrf_token(session)},
+            # 同时返回会话 token：部分浏览器环境不保存/不回传 Cookie，
+            # 前端可把它作为 URL token 附加到后续 API（与表单登录兜底通道一致）。
+            return self._json({"ok": True, "csrf_token": auth.csrf_token(session),
+                               "session_token": session},
                               headers={"Set-Cookie": cookie})
+
+        # 表单登录回退通道：浏览器若能加载页面却拦截 XHR/fetch 时，
+        # 用原生 form 提交走导航请求完成登录，302 回首页后由内联 boot-data 渲染。
+        if path == "/login-form":
+            ip = self._client_ip()
+            if auth.is_locked(ip):
+                return self._redirect("/?e=" + quote("尝试过多，请稍后再试"))
+            encoded = auth.require_password_configured()
+            if not auth.verify_password(str(body.get("password", "")), encoded):
+                auth.login_failed(ip)
+                return self._redirect("/?e=" + quote("口令错误"))
+            auth.login_success(ip)
+            session = auth.issue_session()
+            secure = "; Secure" if self._is_https() else ""
+            cookie = (f"{auth.SESSION_COOKIE}={session}; HttpOnly; SameSite=Strict"
+                      f"{secure}; Path=/; Max-Age={auth.SESSION_TTL}")
+            # URL 带 token 兜底：即使浏览器不保存/不回传 Cookie，导航回首页也能识别登录态；
+            # 同时正常下发 Cookie 供 fetch 通道使用。
+            return self._redirect("/?t=" + quote(session, safe="."),
+                                  headers={"Set-Cookie": cookie})
 
         # 其余接口必须已登录
         if not self._authed():

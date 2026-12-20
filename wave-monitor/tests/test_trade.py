@@ -187,6 +187,21 @@ class LimitPriceTests(unittest.TestCase):
         self.assertEqual(o.side.value, "SELL")
         self.assertIn(o.status.value, ("SUBMITTED", "FILLED"))
 
+    def test_sell_without_position_exposes_skip_note(self):
+        """卖点未挂单要给出原因，供看板显示「未挂单·无持仓」。"""
+        from domains.order_exec.api import TradeEngine
+        eng = TradeEngine(self.cfg, None, store=self.store)
+        bar = "2026-12-14 11:30"
+        order = eng.on_signal({"symbol": "300750", "period": "m60",
+                               "signal": "SELL", "close": 200.0}, bar,
+                              bypass_window=True)
+        self.assertIsNone(order)
+        self.assertEqual(
+            eng.take_signal_note("300750", "m60", bar, "SELL"), "无持仓")
+        # 取走后不再残留，避免同键重复信号串台
+        self.assertEqual(
+            eng.take_signal_note("300750", "m60", bar, "SELL"), "")
+
     def test_falls_back_to_signal_price_when_live_missing(self):
         """实时价缺失时回退到买点价×1.002；同时 mock 昨收缺失以隔离三重封顶干扰。"""
         from domains.order_exec.api import   TradeEngine

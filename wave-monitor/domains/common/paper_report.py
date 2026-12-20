@@ -21,15 +21,92 @@ from domains.common.utils import PROJECT_DIR
 PERIODS = [("week", "近一周", 7), ("month", "近一月", 30), ("year", "近一年", 365)]
 
 
-def _period_return(daily: list[dict], days: int, current_nv: float) -> float | None:
-    if not daily:
-        return None
+def _replay_net_values(store: OrderStore,
+                       closes: dict[str, dict[str, float]],
+                       as_of: date | None = None) -> dict[str, float]:
+    """按订单流 + 日线收盘回算历史每日净值。
+
+    与 ``summary()`` 的净值口径一致：invested = 本金 + 注入；
+    net_value = (cash_sim + 持仓市值) / invested。快照缺失时用于区间收益。
+    早于首笔订单的日期不输出（近一年因此仍显示「数据不足」）。
+    """
+    ordered = sorted(
+        (((o.filled_at or o.created_at or "")[:10],
+          o.filled_at or o.created_at or "", o)
+         for o in store.latest_states().values()
+         if o.status == OrderStatus.FILLED and o.filled_qty > 0),
+        key=lambda t: (t[0], t[1]))
+    ordered = [t for t in ordered if t[0]]
+    if not ordered:
+        return {}
+    first = min(t[0] for t in ordered)
+    cutoff = as_of.isoformat() if as_of else "9999-12-31"
+    dates = set()
+    for series in closes.values():
+        dates.update(d for d in series if first <= d <= cutoff)
+    dates.update(d for d, _, _ in ordered if d <= cutoff)
+    if not dates:
+        return {}
+
+    base = _real_initial_cash(store)     # 真实本金（注入制的权益基准）
+    cash = base
+    injection = 0.0
+    qty: dict[str, int] = {}
+    out: dict[str, float] = {}
+    idx = 0
+    for d in sorted(dates):
+        while idx < len(ordered) and ordered[idx][0] <= d:
+            o = ordered[idx][2]
+            if o.side == Side.BUY:
+                need = o.notional + o.fee
+                if cash < need:           # 与 flows() 一致：不足则注入补足
+                    injection += round(need - cash, 2)
+                    cash = 0.0
+                else:
+                    cash = round(cash - need, 2)
+                qty[o.symbol] = qty.get(o.symbol, 0) + o.filled_qty
+            else:
+                cash = round(cash + o.notional - o.fee, 2)
+                qty[o.symbol] = max(0, qty.get(o.symbol, 0) - o.filled_qty)
+            idx += 1
+        invested = base + injection
+        if invested <= 0:
+            continue
+        mv = 0.0
+        missing = False
+        for sym, n in qty.items():
+            if n <= 0:
+                continue
+            series = closes.get(sym) or {}
+            earlier = [x for x in series if x <= d]
+            if not earlier:
+                missing = True
+                continue
+            mv += n * float(series[max(earlier)])
+        if missing:                        # 有持仓却取不到价 → 该日不可靠
+            continue
+        out[d] = round(1 + (cash + mv - invested) / invested, 6)
+    return out
+
+
+def _period_return(daily: list[dict], days: int, current_nv: float,
+                   history: dict[str, float] | None = None) -> float | None:
+    """区间收益：优先用净值快照，快照不足时回退到回算的历史净值。"""
     target = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
-    candidates = [r for r in daily if str(r.get("date", "")) <= target]
-    if not candidates:
-        return None
-    base = float(candidates[-1].get("net_value") or 0)
-    if base <= 0:
+    base = None
+    if daily:
+        candidates = [r for r in daily if str(r.get("date", "")) <= target]
+        if candidates:
+            v = float(candidates[-1].get("net_value") or 0)
+            if v > 0:
+                base = v
+    if base is None and history:
+        earlier = sorted(d for d in history if d <= target)
+        if earlier:
+            v = float(history[earlier[-1]])
+            if v > 0:
+                base = v
+    if base is None:
         return None
     return (current_nv / base - 1) * 100
 
@@ -371,12 +448,14 @@ def realized(store: OrderStore | None = None) -> dict:
     }
 
 
-def summary(store: OrderStore | None = None) -> dict:
+def summary(store: OrderStore | None = None,
+            closes: dict[str, dict[str, float]] | None = None) -> dict:
     """返回看板/通知需要的全部模拟盘数据。
 
     总投入口径（2026-12-08 用户重定）：本金 + 余额不足追加注入，卖出回笼
     的钱可周转复用、不计入新增投入。pnl = 账户现金 + 市值 − 本金（注入额
     在"总权益 − 总投入"两侧抵消，故与注入金额无关）。
+    ``closes`` 可选：传入时用订单流+日线回算历史净值补齐区间收益（快照优先）。
     """
     store = store or OrderStore()
     acc = store.load_account()
@@ -390,8 +469,10 @@ def summary(store: OrderStore | None = None) -> dict:
     net_value = round(1 + pnl / invested, 6) if invested > 0 else 1.0
     ratio = round(mv / invested * 100, 2) if invested > 0 else 0.0
 
+    daily = store.daily_equity()
+    history = _replay_net_values(store, closes) if closes else None
     periods = [{"key": key, "label": label,
-                "value": _period_return(store.daily_equity(), days, net_value)}
+                "value": _period_return(daily, days, net_value, history)}
                for key, label, days in PERIODS]
 
     names = _symbol_names()

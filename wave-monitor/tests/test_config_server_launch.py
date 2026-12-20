@@ -48,8 +48,10 @@ class PlistTemplateTests(unittest.TestCase):
         self.assertIn("com.wave-monitor.config.plist.template", s)
         self.assertIn("com.wave-monitor.config-tunnel.plist.template", s)
         self.assertIn("__CLOUDFLARED__", s)
-        # 明确提示手动注册（不自动 bootstrap 这两个）
-        self.assertIn("手动注册", s)
+        # 依赖满足时自动注册配置服务 / 隧道 / URL 同步（幂等 bootout 后 bootstrap）
+        self.assertIn("ensure_label com.wave-monitor.config", s)
+        self.assertIn("ensure_label com.wave-monitor.config-tunnel", s)
+        self.assertIn("ensure_label com.wave-monitor.config-url-sync", s)
 
 
 class BoardButtonTests(unittest.TestCase):

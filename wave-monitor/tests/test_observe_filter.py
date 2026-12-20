@@ -85,6 +85,20 @@ class ObserveBoardTests(unittest.TestCase):
         self.assertEqual(sl._week_pct({}), (None, ""))
         self.assertEqual(sl._week_pct({"2026-12-01": 10.0}), (None, "2026-12-01"))
 
+    def test_pct_change_three_windows(self):
+        """当日=上一交易日；近一周=5交易日；近一月=30自然日前最近收盘。"""
+        closes = {d: v for d, v in zip(
+            ["2026-11-01", "2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08"],
+            [10.0, 11.0, 12.0, 13.0, 14.0])}
+        day, asof = sl._pct_change(closes)
+        self.assertAlmostEqual(day, (14.0 / 13.0 - 1) * 100)
+        self.assertEqual(asof, "2026-12-08")
+        week, _ = sl._pct_change(closes, trade_days=5)
+        self.assertIsNone(week)                         # 只有 5 根，不足 5 交易日前
+        month, _ = sl._pct_change(closes, natural_days=30)
+        self.assertAlmostEqual(month, (14.0 / 10.0 - 1) * 100)
+        self.assertEqual(sl._pct_change({}), (None, ""))
+
     def test_observe_block_renders_and_uses_cache(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -105,9 +119,13 @@ class ObserveBoardTests(unittest.TestCase):
                 html = sl._observe_block(closes)
                 self.assertIn("仅观察标的", html)
                 self.assertIn("观察股", html)
-                self.assertIn("+50.00%", html)
+                for col in ("当日涨跌", "近一周涨跌", "近一月涨跌", "数据截止"):
+                    self.assertIn(col, html)
+                self.assertIn("+50.00%", html)           # 近一周
                 self.assertIn("2026-12-08", html)
                 self.assertNotIn("交易股", html)
+                self.assertEqual(html.count("<th style"), 4)
+                self.assertEqual(html.count("<tr>"), 2)  # 表头 + 1 行
                 # 无观察标的时返回空块
                 (root / "config.yaml").write_text(
                     __import__("yaml").safe_dump(

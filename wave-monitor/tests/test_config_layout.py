@@ -98,6 +98,83 @@ class ConfigLayoutTests(unittest.TestCase):
             "m60_buy": False, "m60_sell": True,
             "daily_buy": True, "daily_sell": True})
 
+    def test_page_retries_get_requests(self):
+        """Quick Tunnel 抖动时 GET 与登录 POST 应自动重试，配置写操作仍单次提交。"""
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        html = (root / "domains" / "config" / "page.html").read_text(encoding="utf-8")
+        self.assertIn("async function fetchRetry", html)
+        self.assertIn("fetchRetry(target,opt,5)", html)
+        self.assertIn("isGet?await fetchRetry", html)
+        # 登录 POST 幂等，也走 5 次指数退避重试；配置写操作仍单次 fetch
+        self.assertIn("fetchRetry('/api/login'", html)
+        self.assertIn("},5)", html)
+        # fetch 通道失败时回退到原生表单导航提交（不依赖 XHR/fetch）
+        self.assertIn("login-form-fallback", html)
+        self.assertIn("action=\"/login-form\"", html)
+        self.assertIn("兼容通道登录", html)
+
+    def test_page_passes_url_token_to_all_api_calls(self):
+        """浏览器拦截 Cookie 时，URL token 应附加到每个 API 请求（含写操作）。"""
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        html = (root / "domains" / "config" / "page.html").read_text(encoding="utf-8")
+        self.assertIn("new URLSearchParams(location.search).get('t')", html)
+        self.assertIn("function withToken", html)
+        self.assertIn("const target=withToken(path)", html)
+        # 内联 boot-data 渲染后 csrf 也要恢复
+        self.assertIn("csrfToken=r.csrf_token||csrfToken", html)
+
+    def test_server_handles_cors_preflight_and_url_token(self):
+        """服务端应支持 OPTIONS 预检与从 URL 读取会话 token。"""
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        src = (root / "domains" / "config" / "server.py").read_text(encoding="utf-8")
+        self.assertIn("def do_OPTIONS", src)
+        self.assertIn("Access-Control-Allow-Headers", src)
+        self.assertIn("X-CSRF-Token", src)
+        # _session 回退到 URL 参数 t
+        self.assertIn('qs.get("t")', src)
+
+    def test_page_boot_failure_falls_back_to_login(self):
+        """boot() 网络失败时必须弹出登录框，否则页面卡死无法恢复。"""
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        html = (root / "domains" / "config" / "page.html").read_text(encoding="utf-8")
+        self.assertIn("showLogin(e.message==='未登录'", html)
+        self.assertIn("连接失败，请重新登录", html)
+
+    def test_server_supports_inline_boot_data_and_form_login(self):
+        """服务端应支持已登录时内联 boot-data、原生表单登录回退通道。"""
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        src = (root / "domains" / "config" / "server.py").read_text(encoding="utf-8")
+        self.assertIn("boot-data", src)                    # 已登录时内联配置数据
+        self.assertIn('path == "/login-form"', src)         # 表单登录接口
+        self.assertIn("x-www-form-urlencoded", src)         # 解析表单 body
+        self.assertIn("self._redirect(", src)               # 302 导航回退
+        self.assertIn("parse_qs", src)
+
+    def test_page_reads_inline_boot_data(self):
+        """前端应优先读内联 boot-data，且展示表单登录失败提示。"""
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        html = (root / "domains" / "config" / "page.html").read_text(encoding="utf-8")
+        self.assertIn("$('#boot-data')", html)
+        self.assertIn("URLSearchParams(location.search).get('e')", html)
+
+    def test_observe_symbols_render_gray(self):
+        """仅观察标的整行置灰，切换模式后无需保存即可看到颜色变化。"""
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        html = (root / "domains" / "config" / "page.html").read_text(encoding="utf-8")
+        self.assertIn("tr.observe{background", html)
+        self.assertIn("row.mode==='observe'", html)
+        self.assertIn("tr.classList.toggle('observe'", html)
+        # 分组说明也要点明灰色含义
+        from domains.config.schema import GROUP_META
+        self.assertIn("灰色行=仅观察", GROUP_META["symbols"][1])
+
     def test_real_config_new_structure(self):
         from pathlib import Path
         import yaml

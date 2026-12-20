@@ -9,7 +9,7 @@ output/扫描看板.html。看板按日期分组、**逐轮记录**：每轮一�
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from functools import lru_cache
@@ -19,7 +19,7 @@ from domains.common.utils import sh_now, trading_day_status
 PROJECT_DIR = Path(__file__).resolve().parents[2]  # 项目根（utils 在 domains/common/ 下）
 HISTORY = PROJECT_DIR / "logs" / "scan_history.jsonl"
 # 看板「设置」按钮跳转地址；cloudflared 固定域名确定后改这一处即可（2026-12-12）
-SETTINGS_URL = "http://127.0.0.1:8765/"
+SETTINGS_URL = "https://conclusions-delays-drove-dsl.trycloudflare.com"
 BOARD = PROJECT_DIR / "output" / "扫描看板.html"
 KEEP_DAYS = 30         # 看板最多展示最近 30 天（约一个月）有数据的记录
 MAX_LINES = 800        # JSONL 超过这个行数时截断重写，避免无限增长
@@ -105,9 +105,11 @@ def _signal_status_text(h: dict) -> str:
     # 这里显式标注，避免风控成交在看板上显示为空白（2026-12-10 重放补齐风控）。
     if st.startswith("风控卖出"):
         return "已成·风控"
-    # 有信号但账本无对应订单：说明当时未执行（无持仓/仅推送），标注清楚
+    # 有信号但账本无对应订单：说明当时未执行，标注清楚并附上执行引擎给出的原因
+    # （无持仓 / 全部被 T+1 冻结 / 待次日补单等），避免只显示笼统的「未挂单」。
+    note = str(h.get("trade_note") or "").strip()
     if st == "已推送" and sig in ("BUY", "SELL"):
-        return "未挂单"
+        return f"未挂单·{note}" if note else "未挂单"
     return ""
 
 
@@ -425,15 +427,15 @@ def _run_row(r: dict) -> str:
     return "".join(rows)
 
 
-def _trade_data():
-    """取模拟盘摘要；未启用或失败返回 None。"""
+def _trade_data(closes: dict[str, dict[str, float]] | None = None):
+    """取模拟盘摘要；未启用或失败返回 None。closes 用于补齐区间收益。"""
     try:
         import yaml
         cfg = yaml.safe_load((PROJECT_DIR / "config.yaml").read_text(encoding="utf-8")) or {}
         if not (cfg.get("trade") or {}).get("enabled"):
             return None
         from domains.common.api import summary
-        return summary()
+        return summary(closes=closes)
     except Exception:  # noqa: BLE001 - 看板不能因为模拟盘数据缺失而崩
         return None
 
@@ -494,39 +496,65 @@ def _observe_symbols() -> list[tuple[str, str]]:
         return []
 
 
-def _week_pct(closes: dict[str, float]) -> tuple[float | None, str]:
-    """最近一根收盘 vs 5 个交易日前收盘的涨跌幅；返回 (pct, 截止日期)。数据不足返回 (None, 日期)。"""
+def _pct_change(closes: dict[str, float], trade_days: int = 0,
+                natural_days: int = 0) -> tuple[float | None, str]:
+    """涨跌：最近收盘 vs 基准收盘；返回 (pct, 截止日期)。
+
+    trade_days>0 → N 个交易日前；natural_days>0 → N 个自然日前的最近收盘；
+    都不传则与上一交易日比（当日涨跌）。数据不足返回 (None, 最近日期)。
+    """
     if not closes:
         return None, ""
     dates = sorted(closes)
     last = dates[-1]
-    if len(dates) < 6:
-        return None, last
-    base = closes[dates[-6]]
-    cur = closes[last]
+    if natural_days > 0:
+        cutoff = (date.fromisoformat(last) - timedelta(days=natural_days)).isoformat()
+        earlier = [d for d in dates if d <= cutoff]
+        if not earlier:
+            return None, last
+        base_d = earlier[-1]
+    else:
+        idx = -2 if trade_days <= 0 else -1 - trade_days
+        if len(dates) < abs(idx):
+            return None, last
+        base_d = dates[idx]
+    base, cur = closes[base_d], closes[last]
     if not base:
         return None, last
     return (cur / base - 1) * 100, last
 
 
+def _week_pct(closes: dict[str, float]) -> tuple[float | None, str]:
+    """近一周：最近收盘 vs 5 个交易日前收盘（保留旧调用）。"""
+    return _pct_change(closes, trade_days=5)
+
+
 def _observe_block(closes: dict[str, dict[str, float]]) -> str:
-    """仅观察标的 · 近一周涨跌（持仓表下方）。用日线缓存算，零新增行情请求。"""
+    """仅观察标的 · 当日/近一周/近一月涨跌（持仓表下方），用日线缓存算，零新增请求。"""
     syms = _observe_symbols()
     if not syms:
         return ""
     rows = []
     for code, name in syms:
-        pct, asof = _week_pct(closes.get(code) or {})
-        pct_txt = f"{pct:+.2f}%" if pct is not None else "—"
-        cls = "up" if (pct or 0) > 0 else ("down" if (pct or 0) < 0 else "flat")
+        series = closes.get(code) or {}
+        day_pct, asof = _pct_change(series)                     # 当日
+        week_pct, _ = _pct_change(series, trade_days=5)         # 近一周
+        month_pct, _ = _pct_change(series, natural_days=30)     # 近一月
+        cells = []
+        for pct in (day_pct, week_pct, month_pct):
+            txt = f"{pct:+.2f}%" if pct is not None else "—"
+            cls = "up" if (pct or 0) > 0 else ("down" if (pct or 0) < 0 else "flat")
+            cells.append(f'<td class="num {cls}">{txt}</td>')
         rows.append(
             f'<tr><td class="nm">{_esc(name)}<span class="code">{_esc(code)}</span></td>'
-            f'<td class="num {cls}">{pct_txt}</td>'
-            f'<td class="num"><span class="dim">{_esc(asof or "—")}</span></td></tr>')
-    head = f'仅观察标的 · 近一周涨跌（{len(rows)} 只）'
+            + "".join(cells)
+            + f'<td class="num"><span class="dim">{_esc(asof or "—")}</span></td></tr>')
+    head = f'仅观察标的 · 涨跌（{len(rows)} 只）'
     return ('<div class="card"><h2>' + head + '</h2>'
             '<table><thead><tr><th>标的</th>'
-            '<th style="text-align:right">近5交易日涨跌</th>'
+            '<th style="text-align:right">当日涨跌</th>'
+            '<th style="text-align:right">近一周涨跌</th>'
+            '<th style="text-align:right">近一月涨跌</th>'
             '<th style="text-align:right">数据截止</th></tr></thead><tbody>'
             + "".join(rows) + '</tbody></table></div>')
 
@@ -664,17 +692,11 @@ def render_board() -> Path:
         by_date.setdefault(r.get("date", ""), []).append(r)
 
     total_hits = sum(1 for r in recs for i in (r.get("items") or []) if i.get("signal"))
-    trade_data = _trade_data()
-    trade_bar = _trade_bar(trade_data)
-    positions_block = _positions_block(trade_data)
-    history_block = _history_block(trade_data)
-    pending_line = _pending_line(_live_pending())
 
-    # 每个交易日详情的双口径盈亏：已实现从订单流重放；浮盈亏用本地日线缓存
-    # 的收盘价（当日用账户 last_price），全程只读、不请求行情接口。
+    # 本地日线缓存只读加载一次，供区间收益回算、每日浮盈亏与观察区涨跌共用，
+    # 全程不请求行情接口。构建提前到 _trade_data 之前（2026-12-13）。
     closes: dict[str, dict[str, float]] = {}
     try:
-        from domains.common.api import daily_pnl
         from domains.data_feed.api import KlineCache
         cache = KlineCache()
         for sym in _name_map():
@@ -683,6 +705,19 @@ def render_board() -> Path:
                 continue
             closes[sym] = {str(t.date()): float(c)
                            for t, c in zip(df["time"], df["close"])}
+    except Exception:  # noqa: BLE001 - 看板不能因行情缓存缺失而崩
+        closes = {}
+
+    trade_data = _trade_data(closes=closes)
+    trade_bar = _trade_bar(trade_data)
+    positions_block = _positions_block(trade_data)
+    history_block = _history_block(trade_data)
+    pending_line = _pending_line(_live_pending())
+
+    # 每个交易日详情的双口径盈亏：已实现从订单流重放；浮盈亏用本地日线缓存
+    # 的收盘价（当日用账户 last_price），全程只读、不请求行情接口。
+    try:
+        from domains.common.api import daily_pnl
         today_prices = {str(p["symbol"]): float(p["price"])
                         for p in (trade_data or {}).get("positions", [])
                         if p.get("price")}

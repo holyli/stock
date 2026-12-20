@@ -37,6 +37,27 @@ done
 
 stamp() { date "+%Y-%m-%d %H:%M:%S"; }
 
+# launchd 定时任务环境里 PATH 为空（launchctl getenv PATH 无输出），直接调
+# `node` 会报 command not found，导致云端看板自动刷新静默失败（2026-12-15 实测）。
+# 按候选顺序挑一个绝对路径的 node，找不到就明确报错，不再静默失败。
+NODE_BIN="${NODE_BIN:-}"
+if [ -z "$NODE_BIN" ]; then
+  for _cand in \
+    "/usr/local/bin/node" \
+    "/opt/homebrew/bin/node" \
+    "/Users/holyli/.workbuddy/binaries/node/versions/22.23.4-6/bin/node" \
+    "$(command -v node 2>/dev/null)"; do
+    if [ -n "$_cand" ] && [ -x "$_cand" ]; then
+      NODE_BIN="$_cand"
+      break
+    fi
+  done
+fi
+if [ -z "$NODE_BIN" ]; then
+  echo "[$(stamp)] ERROR: 找不到 node 可执行文件，无法打包看板" >&2
+  exit 1
+fi
+
 # ---------- 1. 重新生成本地看板 ----------
 echo "[$(stamp)] 重新生成看板: $BOARD"
 PY="$PROJ/.venv/bin/python"
@@ -61,7 +82,7 @@ fi
 
 # ---------- 2. 打包 .aipage ----------
 echo "[$(stamp)] 打包 .aipage ..."
-PACK_OUT=$(node "$SKILL_DIR/aipage_pack.js" --html "$BOARD" --title "$PAGE_TITLE" 2>&1)
+PACK_OUT=$("$NODE_BIN" "$SKILL_DIR/aipage_pack.js" --html "$BOARD" --title "$PAGE_TITLE" 2>&1)
 PACK_RC=$?
 if [ $PACK_RC -ne 0 ]; then
   echo "[$(stamp)] ERROR: aipage_pack 失败 (rc=$PACK_RC): $PACK_OUT" >&2

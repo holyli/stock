@@ -4,31 +4,26 @@
 <dict>
     <key>Label</key>
     <string>com.wave-monitor.config-tunnel</string>
-    <!-- cloudflared 隧道：把本机 127.0.0.1:8765 暴露为固定 https 域名。
-         前置条件（用户自行完成，本模板不含任何密钥）：
-           1) 安装 cloudflared（brew install cloudflare/cloudflare/cloudflared）
-           2) cloudflared tunnel login
-           3) cloudflared tunnel create wave-config
-           4) 在 ~/.cloudflared/config.yml 配好 tunnel UUID / credentials / ingress：
-                ingress:
-                  - hostname: 你的域名
-                    service: http://127.0.0.1:8765
-                  - service: http_status:404
-             并配好 DNS CNAME 指向隧道。
-         若用临时域名（无 config.yml），把 ProgramArguments 改为 url 参数指向本机 8765 端口。
+    <!-- cloudflared Quick Tunnel：把本机 127.0.0.1:8765 暴露为随机 trycloudflare.com 域名。
+         免账号、免域名、免 DNS；每次进程重启域名都会变，由 com.wave-monitor.config-url-sync 自动回写看板 SETTINGS_URL。
+         不启用邮箱 OTP：Quick Tunnel 邮箱会话仅 5 到 8 秒，会导致 POST /api/login 被边缘层裸 401 拦截；
+         访问控制由配置中心自身的口令 + 2 小时会话 + CSRF + 登录限流承担。
          装载：launchctl bootstrap gui/$UID ~/Library/LaunchAgents/com.wave-monitor.config-tunnel.plist
          卸载：launchctl bootout gui/$UID/com.wave-monitor.config-tunnel -->
     <key>ProgramArguments</key>
     <array>
         <string>__CLOUDFLARED__</string>
         <string>tunnel</string>
-        <string>run</string>
-        <string>wave-config</string>
+        <string>--url</string>
+        <string>http://127.0.0.1:8765</string>
+        <string>--no-autoupdate</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
     <true/>
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
     <key>LowPriorityIO</key>
     <true/>
     <key>StandardOutPath</key>

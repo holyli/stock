@@ -123,6 +123,10 @@ class TradeEngine:
         self.preclose_cn = self.sell_cfg.preclose_cn      # _is_preclose 使用
         self.preclose_hk = self.sell_cfg.preclose_hk
         self._scan_signals: dict[str, str] = {}
+        # 信号未挂单的原因（无持仓 / 全部 T+1 冻结 / 非交易时段等）。
+        # 按幂等键暂存，main 在 on_signal 后取走写入 scan_history，看板显示
+        # 「未挂单·无持仓」而不是笼统的「未挂单」（2026-12-14 用户）。
+        self._signal_notes: dict[str, str] = {}
 
         # ★ 日线标的（2026-12-07 用户改）：这些标的只跑 daily 周期，下单时段放宽到全天
         #   日线信号在收盘后产生，需要挂单等次日成交
@@ -177,6 +181,27 @@ class TradeEngine:
         # 首次运行保证快照存在（空仓时也写一次，避免每次重新初始化）
         self.store.save_account(self.account)
 
+    @staticmethod
+    def _signal_key(symbol: str, period: str, bar_time: str, signal: str) -> str:
+        return f"{symbol}|{period}|{bar_time}|{signal}"
+
+    def set_signal_note(self, payload: dict, bar_time: str, signal: str,
+                        note: str = "") -> None:
+        """记录/清除某条信号未挂单的原因，供看板展示。"""
+        key = self._signal_key(str(payload.get("symbol") or ""),
+                               str(payload.get("period") or ""),
+                               str(bar_time), signal)
+        if note:
+            self._signal_notes[key] = note
+        else:
+            self._signal_notes.pop(key, None)
+
+    def take_signal_note(self, symbol: str, period: str, bar_time: str,
+                         signal: str) -> str:
+        """取出并清除执行说明（只取一次，避免重复信号串台）。"""
+        return self._signal_notes.pop(
+            self._signal_key(str(symbol), str(period), str(bar_time), str(signal)), "")
+
     def on_signal(self, payload: dict, bar_time: str, *,
                   bypass_window: bool = False) -> Order | None:
         """信号命中时的处理（2026-12-09 用户改：卖点出现立刻挂单）。
@@ -190,12 +215,16 @@ class TradeEngine:
         bypass_window: True 时跳过下单时段检查（用于 --trade-only 补单模式，
                        次日开盘前 9:25 执行昨收信号）。
         """
-        if not self.enabled:
-            return None
         symbol = str(payload.get("symbol") or "")
-        if self.symbols and symbol not in self.symbols:
-            return None
         signal = str(payload.get("signal") or "")
+        if signal in ("BUY", "SELL"):
+            self.set_signal_note(payload, bar_time, signal)  # 清掉上次残留
+        if not self.enabled:
+            self.set_signal_note(payload, bar_time, signal, "模拟盘未启用")
+            return None
+        if self.symbols and symbol not in self.symbols:
+            self.set_signal_note(payload, bar_time, signal, "未纳入模拟盘标的")
+            return None
         if signal not in ("BUY", "SELL"):
             return None
         self._scan_signals[symbol] = signal    # 风控用它排除"同日有买点"的标的
@@ -214,9 +243,11 @@ class TradeEngine:
         bypass_window: True 时跳过下单时段检查（用于 --trade-only 补单模式）。
         """
         if not self.enabled:
+            self.set_signal_note(payload, bar_time, "BUY", "模拟盘未启用")
             return None
         symbol = str(payload.get("symbol") or "")
         if self.symbols and symbol not in self.symbols:
+            self.set_signal_note(payload, bar_time, "BUY", "未纳入模拟盘标的")
             return None
         period = str(payload.get("period") or "")
         close = float(payload.get("close") or 0)
@@ -227,11 +258,13 @@ class TradeEngine:
                 self.logger.info(
                     "模拟盘：%s m60 买点不在下单时段（%s），按用户口径不补单、丢弃",
                     symbol, "-".join(self._window_of(symbol) or ()))
+                self.set_signal_note(payload, bar_time, "BUY", "m60 买点不补单")
                 return None
             self._stash_pending(symbol, period, bar_time, "BUY", close)
             self.logger.info(
                 "模拟盘：%s 日线买点不在下单时段（%s），写入补单文件待 9:35 执行",
                 symbol, "-".join(self._window_of(symbol) or ()))
+            self.set_signal_note(payload, bar_time, "BUY", "待次日补单")
             return None
         idem = f"{symbol}|{period}|{bar_time}|BUY"
 
@@ -241,15 +274,18 @@ class TradeEngine:
                                                         OrderStatus.REJECTED):
             self.logger.info("模拟盘：%s 已存在订单 %s（%s），跳过",
                              idem, exists.order_id, exists.status.value)
+            self.set_signal_note(payload, bar_time, "BUY", "已有相同订单")
             return None
 
         close = float(payload.get("close") or 0)
         if close <= 0:
+            self.set_signal_note(payload, bar_time, "BUY", "信号价无效")
             return None
 
         # 二次校验：K 线刚收线时数据源仍在补写，收盘价可能变化（实测 11:33 取到
         # 470.50 之外的值、11:43 才稳定）。偏差超限就放弃，避免拿错误价格下单。
         if not self._verify_bar(symbol, period, bar_time, close):
+            self.set_signal_note(payload, bar_time, "BUY", "K 线二次校验未通过")
             return None
 
         # 实时价：一轮扫描只请求一次，挂单价与手数都用它
@@ -300,6 +336,7 @@ class TradeEngine:
                 self._start_match_timer_if_needed()
         else:
             self.logger.info("模拟盘 %s 买单：%s", symbol, order.note)
+            self.set_signal_note(payload, bar_time, "BUY", order.note or "下单被拒")
         return order
 
     def _on_sell_signal(self, payload: dict, bar_time: str, *,
@@ -313,18 +350,30 @@ class TradeEngine:
         bypass_window: True 时跳过下单时段检查（补单模式）。
         """
         if not self.enabled:
+            self.set_signal_note(payload, bar_time, "SELL", "模拟盘未启用")
             return None
         symbol = str(payload.get("symbol") or "")
         if self.symbols and symbol not in self.symbols:
+            self.set_signal_note(payload, bar_time, "SELL", "未纳入模拟盘标的")
             return None
         period = str(payload.get("period") or "")
         close = float(payload.get("close") or 0)
         if not bypass_window and not self._in_order_window(symbol):
+            # 2026-12-16 用户口径：完全无持仓的卖点不暂存补单、也不提示"待次日补单"
+            # （次日不会凭空多出持仓，补单无意义；589720 已清仓后收盘轮仍提示补单即此 bug）。
+            # 只拦 pos is None；T+1 冻结（持仓存在但 available<=0）次日解冻可卖，仍允许暂存。
+            pos_now = self.account.positions.get(symbol)
+            if pos_now is None:
+                self.logger.info(
+                    "模拟盘：%s 卖点不在下单时段且无持仓，不暂存补单", symbol)
+                self.set_signal_note(payload, bar_time, "SELL", "无持仓")
+                return None
             # 2026-12-09 用户改：交易时段外的卖点不丢弃，写入补单文件，次日 9:35 补单
             self._stash_pending(symbol, period, bar_time, "SELL", close)
             self.logger.info(
                 "模拟盘：%s 卖点不在下单时段（%s），写入补单文件待 9:35 执行",
                 symbol, "-".join(self._window_of(symbol) or ()))
+            self.set_signal_note(payload, bar_time, "SELL", "待次日补单")
             return None
         idem = f"{symbol}|{period}|{bar_time}|SELL"
 
@@ -334,9 +383,11 @@ class TradeEngine:
                                                         OrderStatus.REJECTED):
             self.logger.info("模拟盘：%s 已存在卖单 %s（%s），跳过",
                              idem, exists.order_id, exists.status.value)
+            self.set_signal_note(payload, bar_time, "SELL", "已有相同订单")
             return None
 
         if close <= 0:
+            self.set_signal_note(payload, bar_time, "SELL", "信号价无效")
             return None
 
         # 无持仓 / 全部 T+1 冻结：提前短路，避免造出 SKIPPED 废单（仅记录日志）
@@ -344,6 +395,7 @@ class TradeEngine:
         if pos is None or pos.available <= 0:
             reason = "无持仓" if pos is None else "全部被 T+1 冻结"
             self.logger.info("模拟盘 %s 卖点：%s，跳过", symbol, reason)
+            self.set_signal_note(payload, bar_time, "SELL", reason)
             return None
 
         # 实时价：一轮扫描只请求一次，挂单价与股数都用它
@@ -393,6 +445,7 @@ class TradeEngine:
                 self._start_match_timer_if_needed()
         else:
             self.logger.info("模拟盘 %s 卖单：%s", symbol, order.note)
+            self.set_signal_note(payload, bar_time, "SELL", order.note or "下单被拒")
         return order
 
     # ------------------------------------------------------------ 补单暂存

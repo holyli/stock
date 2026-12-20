@@ -230,8 +230,12 @@ symbols:
   - code: "hk01810"
     name: "小米集团-W"
     period: "m60"
-  # A 股 · 沪市
     mode: trade              # observe=仅观察不出信号；trade=参与交易
+  - code: "hk09880"
+    name: "优必选"
+    period: "m60"
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
+  # A 股 · 沪市
   - code: "601318"
     name: "中国平安"
     period: "m60"
@@ -276,7 +280,7 @@ symbols:
   - code: "300308"
     name: "中际旭创"
     period: "m60"         # 2026-12-10 用户改：全部标的统一走 m60 交易
-    mode: trade              # observe=仅观察不出信号；trade=参与交易
+    mode: observe              # observe=仅观察不出信号；trade=参与交易
   - code: "300750"
     name: "宁德时代"
     period: "m60"

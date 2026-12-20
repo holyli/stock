@@ -52,7 +52,12 @@ td{padding:7px 10px;border-bottom:1px solid #f4f5f7}
 td.code{font-family:ui-monospace,Menlo,monospace;font-size:12px;color:var(--dim)}
 .tag{display:inline-block;padding:1px 8px;border-radius:20px;font-size:11.5px;font-weight:600}
 .tag.trade{background:#e9f6f0;color:var(--grn)}
-.tag.observe{background:#fdf0e6;color:var(--amber)}
+.tag.observe{background:#eef0f2;color:#6b7280}
+/* 标的池：仅观察标的整行置灰，与参与交易的标的明显区分 */
+tr.observe{background:#f5f6f8}
+tr.observe td{color:#8a9099}
+tr.observe td.code{color:#a2a8b0}
+tr.observe select{background:#f0f1f3;color:#6b7280;border-color:#e2e4e8}
 .modal{position:fixed;inset:0;background:rgba(20,22,26,.42);display:none;align-items:center;justify-content:center;z-index:20;padding:20px}
 .modal.show{display:flex}
 .modal .box{background:#fff;border-radius:14px;width:min(720px,100%);max-height:82vh;overflow:auto;padding:20px 24px}
@@ -98,6 +103,9 @@ td.code{font-family:ui-monospace,Menlo,monospace;font-size:12px;color:var(--dim)
   <input type="password" id="login-pwd" placeholder="口令" autocomplete="current-password">
   <div class="err" id="login-err"></div>
   <button id="login-btn" class="primary">登录</button>
+  <form id="login-form-fallback" method="POST" action="/login-form" style="display:none">
+    <input type="hidden" name="password" id="login-pwd-fallback">
+  </form>
 </div></div>
 
 <div class="modal" id="modal"><div class="box">
@@ -113,7 +121,22 @@ td.code{font-family:ui-monospace,Menlo,monospace;font-size:12px;color:var(--dim)
 const $=s=>document.querySelector(s);
 let schema=null, currentGroup=null, pending={};   // pending: {groupId: {key: value}}
 let dragId=null;
-let csrfToken=null;   // 登录后由 /api/login 返回
+let csrfToken=null;   // 登录后由 /api/login 或内联 boot-data 返回
+// 会话 token 兜底：浏览器若拦截 Cookie，表单登录会 302 到 /?t=<token>。
+// 把它保存在内存中并附加到后续每个 API 请求，服务端据此识别登录态（无需 Cookie）。
+let urlToken=new URLSearchParams(location.search).get('t')||null;
+function withToken(p){
+  if(!urlToken) return p;
+  return p+(p.indexOf('?')<0?'?':'&')+'t='+encodeURIComponent(urlToken);
+}
+// 登录成功后把 token 同步到地址栏：刷新页面时服务端仍可识别登录态并内联配置。
+function syncUrlToken(){
+  try{
+    const u=new URL(location.href);
+    if(urlToken) u.searchParams.set('t',urlToken); else u.searchParams.delete('t');
+    history.replaceState(null,'',u.pathname+u.search+u.hash);
+  }catch(e){}
+}
 
 function showLogin(msg){
   csrfToken=null; schema=null;
@@ -122,11 +145,31 @@ function showLogin(msg){
 }
 function hideLogin(){$('#login').classList.remove('show');$('#login-err').textContent='';}
 
+// cloudflared Quick Tunnel 偶发瞬时断连，网络层失败时自动重试。
+// 覆盖范围：所有幂等 GET；登录 POST（重复登录只重签会话，不改配置，幂等）。
+// 配置写操作（preview/save/rollback）仍单次提交，防止重复落版本。
+// 指数退避 300/600/1200/2400ms：Quick Tunnel 重连常需数秒，短窗口会一直错过。
+async function fetchRetry(path, opt, tries){
+  let last, fails=0;
+  for(let i=0;i<tries;i++){
+    try{return await fetch(path,opt);}
+    catch(e){
+      last=e; fails++;
+      console.warn('[config] fetch 失败', path, '#'+(i+1), e.name+': '+e.message);
+      if(i<tries-1) await new Promise(r=>setTimeout(r,300*Math.pow(2,i)));
+    }
+  }
+  if(last) last._tries=fails;
+  throw last;
+}
+
 async function api(path, opt){
   opt=opt||{};
   opt.headers=opt.headers||{};
   if(csrfToken && opt.method && opt.method!=='GET') opt.headers['X-CSRF-Token']=csrfToken;
-  const r=await fetch(path,opt);
+  const isGet=!opt.method||opt.method==='GET';
+  const target=withToken(path);
+  const r=isGet?await fetchRetry(target,opt,5):await fetch(target,opt);
   if(r.status===401){showLogin('会话已失效，请重新登录');throw new Error('未登录');}
   const j=await r.json().catch(()=>({}));
   if(!j.ok && j.error) throw new Error(j.error);
@@ -138,13 +181,22 @@ async function doLogin(){
   if(!pwd){$('#login-err').textContent='请输入口令';return;}
   $('#login-btn').disabled=true;
   try{
-    const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({password:pwd})});
+    const r=await fetchRetry('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({password:pwd})},5);
     const j=await r.json().catch(()=>({}));
     if(!r.ok||!j.ok){$('#login-err').textContent=j.error||'登录失败';return;}
-    csrfToken=j.csrf_token; hideLogin(); $('#login-pwd').value='';
+    csrfToken=j.csrf_token;
+    if(j.session_token){urlToken=j.session_token;syncUrlToken();}
+    hideLogin(); $('#login-pwd').value='';
     await boot();
-  }catch(e){$('#login-err').textContent='登录失败: '+e.message;}
+  }catch(e){
+    // fetch 通道被浏览器拦截/持续失败时，回退到原生表单导航提交：
+    // 表单提交属于页面导航，不受 XHR/fetch 拦截影响；服务端 302 回首页并注入 boot-data。
+    $('#login-err').textContent='fetch 通道不可用，正在改用兼容通道登录…';
+    $('#login-pwd-fallback').value=pwd;
+    $('#login-form-fallback').submit();
+    return;  // 触发表单导航，无需恢复按钮
+  }
   finally{$('#login-btn').disabled=false;}
 }
 
@@ -181,7 +233,8 @@ function renderPanel(){
   if(g.table){
     h+=`<table><thead><tr>${g.columns.map(c=>`<th>${esc(c.name)}</th>`).join('')}</tr></thead><tbody>`;
     g.rows.forEach(row=>{
-      h+='<tr>';
+      // 仅观察标的整行置灰（不扫描信号/不推企微），与参与交易的一眼可分
+      h+=`<tr class="${row.mode==='observe'?'observe':''}">`;
       g.columns.forEach(c=>{
         const v=row[c.id];
         if(c.readonly){h+=`<td class="${c.id==='code'?'code':''}">${esc(fmtVal(v))}</td>`;}
@@ -219,6 +272,11 @@ function bindPanel(g){
         const code=sel.dataset.sym, col=sel.dataset.col;
         const row=g.rows.find(r=>r.id===code);
         pendingOf(currentGroup)[code+'.'+col]=sel.value;
+        // 切换模式后立刻置灰/恢复，不必等保存或重渲染
+        if(col==='mode'){
+          const tr=sel.closest('tr');
+          if(tr) tr.classList.toggle('observe',sel.value==='observe');
+        }
         renderNav();
       };
     });
@@ -332,12 +390,28 @@ $('#btn-history').onclick=async()=>{
 };
 
 async function boot(){
+  // 优先用服务端内联的 boot-data（已登录时注入）：无需 fetch，规避 XHR/fetch 被拦截。
+  const inline=$('#boot-data');
+  if(inline && inline.textContent.trim()){
+    try{
+      const r=JSON.parse(inline.textContent);
+      if(r.ok && r.schema){
+        schema=r.schema; currentGroup=schema.nav[0];
+        csrfToken=r.csrf_token||csrfToken;
+        hideLogin(); renderNav(); renderPanel();
+        return;
+      }
+    }catch(e){}
+  }
   try{
     const r=await api('/api/config');
     schema=r.schema;currentGroup=schema.nav[0];
     hideLogin();renderNav();renderPanel();
   }catch(e){
-    if(e.message!=='未登录') $('#panel').innerHTML='<div class="empty">加载失败: '+esc(e.message)+'</div>';
+    // 网络层失败（如 Quick Tunnel 抖动）也可能没登录态：一律回退到登录框，
+    // 否则页面会卡在「加载失败」且没有任何入口，用户无法恢复。
+    showLogin(e.message==='未登录'?'会话已失效，请重新登录':'连接失败，请重新登录');
+    $('#panel').innerHTML='<div class="empty">加载失败: '+esc(e.message)+'</div>';
   }
 }
 
@@ -345,9 +419,15 @@ $('#login-btn').onclick=doLogin;
 $('#login-pwd').addEventListener('keydown',e=>{if(e.key==='Enter')doLogin();});
 $('#btn-logout').onclick=async()=>{
   try{await api('/api/logout',{method:'POST'});}catch(e){}
+  urlToken=null;syncUrlToken();
   showLogin();$('#panel').innerHTML='<div class="empty">已退出</div>';
 };
 
+// 表单登录失败时服务端重定向回 /?e=口令错误，展示该提示
+(function(){
+  const m=new URLSearchParams(location.search).get('e');
+  if(m) showLogin(m);
+})();
 boot();  // 未登录时 api() 会抛「未登录」并显示登录框
 </script>
 </body>

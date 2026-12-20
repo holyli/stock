@@ -37,12 +37,14 @@ gen "$PROJ/com.wave-monitor.awake.plist.template"    "$LA/com.wave-monitor.awake
 gen "$PROJ/com.wave-monitor.awake.pm.plist.template" "$LA/com.wave-monitor.awake.pm.plist"
 gen "$PROJ/com.wave-monitor.config.plist.template"   "$LA/com.wave-monitor.config.plist"
 gen "$PROJ/com.wave-monitor.config-tunnel.plist.template" "$LA/com.wave-monitor.config-tunnel.plist"
+gen "$PROJ/com.wave-monitor.config-url-sync.plist.template" "$LA/com.wave-monitor.config-url-sync.plist"
 echo "   $LA/com.wave-monitor.plist        （m60，盘中 5 个时点）"
 echo "   $LA/com.wave-monitor.daily.plist  （日线，交易日 18:30）"
 echo "   $LA/com.wave-monitor.awake.plist  （盘中保活 09:25）"
 echo "   $LA/com.wave-monitor.awake.pm.plist（傍晚保活 18:25）"
-echo "   $LA/com.wave-monitor.config.plist （配置中心服务，需先设口令，见下方提示）"
-echo "   $LA/com.wave-monitor.config-tunnel.plist（cloudflared 隧道，需先装并配好，见下方提示）"
+echo "   $LA/com.wave-monitor.config.plist （配置中心服务，需先设口令）"
+echo "   $LA/com.wave-monitor.config-tunnel.plist（cloudflared Quick Tunnel，需先装 cloudflared）"
+echo "   $LA/com.wave-monitor.config-url-sync.plist（每分钟同步最新隧道 URL 到看板）"
 
 echo "== 2/4 注册 launchd =="
 for label in com.wave-monitor com.wave-monitor.daily com.wave-monitor.awake com.wave-monitor.awake.pm; do
@@ -58,16 +60,40 @@ for label in com.wave-monitor com.wave-monitor.daily com.wave-monitor.awake com.
 done
 launchctl list | grep wave || true
 
-# 配置中心 + 隧道：只生成 plist，不自动注册（需先设口令 / 装 cloudflared，属系统级改动，由用户自行装载）
+# 配置中心 / 隧道 / URL 同步：依赖满足时自动注册（幂等：先 bootout 再 bootstrap）
 echo ""
-echo "== 配置中心 / 隧道（需手动注册，本脚本不自动装载）=="
-echo "  1) 设访问口令：$PY -m domains.config.server --set-password"
-echo "  2) 注册配置服务：launchctl bootstrap gui/$UID_NUM $LA/com.wave-monitor.config.plist"
-echo "  3) 装 cloudflared 并配好隧道（见 com.wave-monitor.config-tunnel.plist.template 注释），"
-echo "     再把 config.yml 里的 tunnel 名与 plist 的 run 参数对齐后注册："
-echo "     launchctl bootstrap gui/$UID_NUM $LA/com.wave-monitor.config-tunnel.plist"
-echo "  4) 拿到固定域名后，填入 domains/dashboard/scan_log.py 的 SETTINGS_URL 常量"
-echo "  卸载：launchctl bootout gui/$UID_NUM/com.wave-monitor.config[ -tunnel]"
+echo "== 配置中心 / Quick Tunnel / URL 同步 =="
+ensure_label() {  # $1=label，失败只告警不中断其余任务
+  local label="$1"
+  launchctl bootout "gui/$UID_NUM/$label" 2>/dev/null || true
+  if launchctl bootstrap "gui/$UID_NUM" "$LA/$label.plist" 2>/dev/null; then
+    echo "   ✓ $label 已注册"
+  else
+    echo "   ✗ $label 注册失败（查看 $LA/$label.plist 与日志）"
+  fi
+}
+
+HASH_SET=0
+[ -f "$HOME/.env" ] && grep -q '^CONFIG_WEB_PASSWORD_HASH=' "$HOME/.env" && HASH_SET=1
+[ -f "$PROJ/.env" ] && grep -q '^CONFIG_WEB_PASSWORD_HASH=' "$PROJ/.env" && HASH_SET=1
+[ -n "${CONFIG_WEB_PASSWORD_HASH:-}" ] && HASH_SET=1
+if [ "$HASH_SET" = "1" ]; then
+  echo "   检测到配置中心口令哈希，注册配置服务"
+  ensure_label com.wave-monitor.config
+else
+  echo "   ⏭ 未设置配置中心口令，跳过 config（先运行：$PY -m domains.config.server --set-password）"
+fi
+
+if [ -x "$CLOUDFLARED" ]; then
+  echo "   检测到 cloudflared（$CLOUDFLARED），注册 Quick Tunnel"
+  ensure_label com.wave-monitor.config-tunnel
+else
+  echo "   ⏭ 未找到 cloudflared，跳过 config-tunnel（先安装：brew install cloudflared）"
+fi
+
+ensure_label com.wave-monitor.config-url-sync
+echo "   隧道 URL 由 com.wave-monitor.config-url-sync 每分钟自动回写看板 SETTINGS_URL"
+echo "   卸载：launchctl bootout gui/$UID_NUM/com.wave-monitor.config[ -tunnel][ -url-sync]"
 
 echo "== 3/4 设置每个交易日 $WAKE_AT 自动唤醒（需要输入管理员密码）=="
 if [ "${SKIP_PMSET:-0}" = "1" ]; then
