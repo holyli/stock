@@ -1,0 +1,287 @@
+"""market_trend 域单测：指标、结构、方向、短线计数、关键位、环境、缓存、看板容错。
+
+全部纯函数/本地数据，不联网、不写运行时账本。
+"""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from domains.market_trend import engine
+from domains.market_trend.source import IndexCache, _last_week_close_date, _parse_kline
+
+
+def _ohlc(closes: list[float], highs=None, lows=None, amount=1000.0) -> pd.DataFrame:
+    n = len(closes)
+    highs = highs or [c + 5 for c in closes]
+    lows = lows or [c - 5 for c in closes]
+    return pd.DataFrame({
+        "trade_date": pd.date_range("2025-01-01", periods=n, freq="B"),
+        "open": closes, "high": highs, "low": lows, "close": closes,
+        "volume": [1000.0] * n, "amount": [amount] * n,
+    })
+
+
+def _uptrend(n=120, base=3000.0, step=4.0) -> pd.DataFrame:
+    closes = [base + step * i for i in range(n)]
+    return _ohlc(closes)
+
+
+def _downtrend(n=120, base=3600.0, step=4.0) -> pd.DataFrame:
+    closes = [base - step * i for i in range(n)]
+    return _ohlc(closes)
+
+
+class IndicatorTests(unittest.TestCase):
+    def test_sma_basic(self):
+        s = pd.Series([1, 2, 3, 4, 5], dtype=float)
+        out = engine.sma(s, 3)
+        self.assertTrue(np.isnan(out.iloc[0]))
+        self.assertTrue(np.isnan(out.iloc[1]))
+        self.assertAlmostEqual(out.iloc[2], 2.0)
+        self.assertAlmostEqual(out.iloc[4], 4.0)
+
+    def test_macd_formula(self):
+        close = pd.Series([float(x) for x in range(1, 60)])
+        m = engine.macd(close, {"fast": 12, "slow": 26, "signal": 9})
+        self.assertAlmostEqual(m["hist"].iloc[-1], 2 * (m["dif"].iloc[-1] - m["dea"].iloc[-1]))
+
+    def test_boll_formula(self):
+        close = pd.Series([float(x % 7) for x in range(50)])
+        b = engine.boll(close, {"n": 20, "k": 2.0})
+        self.assertAlmostEqual(b["upper"].iloc[-1], b["mid"].iloc[-1] + 2 * close.iloc[-20:].std())
+
+    def test_atr_positive(self):
+        d = _ohlc([10 + i * 0.1 for i in range(40)], amount=1.0)
+        a = engine.atr(d, 14)
+        self.assertTrue((a.dropna() > 0).all())
+
+    def test_indicators_adds_all_columns(self):
+        d = engine.indicators(_uptrend(300), engine.load_config({}))
+        for col in ("ma5", "ma20", "ma60", "ma120", "ma250", "macd_dif",
+                    "boll_mid", "atr", "amt_ma5", "amt_ma20"):
+            self.assertIn(col, d.columns)
+
+    def test_ma_direction_up_down_flat(self):
+        s = pd.Series([100.0] * 10)
+        self.assertEqual(engine.ma_direction(s, 9, 1.0), "flat")
+        s2 = pd.Series([100.0 + i for i in range(10)])
+        self.assertEqual(engine.ma_direction(s2, 9, 1.0), "up")
+        s3 = pd.Series([100.0 - i for i in range(10)])
+        self.assertEqual(engine.ma_direction(s3, 9, 1.0), "down")
+
+
+class StructureTests(unittest.TestCase):
+    def test_swing_finds_highs_and_lows(self):
+        closes = [10, 12, 10, 14, 10, 16, 10]
+        highs = [c + 0.5 for c in closes]
+        highs[1] = 20.0   # 局部高点
+        highs[3] = 21.0
+        lows = [c - 0.5 for c in closes]
+        lows[2] = 2.0     # 局部低点
+        lows[4] = 1.0
+        d = engine.indicators(_ohlc(closes, highs, lows), engine.load_config({}))
+        sw = engine.find_swings(d, 2, 0.0)
+        self.assertIn("high", set(sw["kind"]))
+        self.assertIn("low", set(sw["kind"]))
+
+    def test_swing_structure_higher_and_lower(self):
+        sw = pd.DataFrame({"kind": ["low", "low", "low"], "price": [10, 11, 12]})
+        self.assertEqual(engine.swing_structure(sw, "low"), "higher")
+        sw2 = pd.DataFrame({"kind": ["high", "high", "high"], "price": [12, 11, 10]})
+        self.assertEqual(engine.swing_structure(sw2, "high"), "lower")
+
+    def test_pivot_state_inside_outside(self):
+        piv = {"zg": 100.0, "zd": 90.0, "zz": 95.0}
+        self.assertEqual(engine.pivot_state(95, piv), "中枢震荡")
+        self.assertEqual(engine.pivot_state(101, piv), "向上离开")
+        self.assertEqual(engine.pivot_state(89, piv), "向下离开")
+        self.assertEqual(engine.pivot_state(95, None), "无中枢")
+
+    def test_find_gaps_up_and_down(self):
+        # day0 high=11；day1 low=12.5 → 向上缺口(11,12.5)，之后收盘维持 13+ 不回补
+        # day3 high=9 < day2 low=10 → 向下缺口(9,10)，末尾无后续K线自然未回补
+        d = pd.DataFrame({
+            "trade_date": pd.date_range("2025-01-01", periods=4, freq="B"),
+            "open": [10, 13, 13, 8], "high": [11, 14, 14, 9],
+            "low": [9, 12.5, 10, 7], "close": [10.5, 13.5, 13.5, 8.5],
+            "volume": [100.0] * 4, "amount": [1000.0] * 4,
+        })
+        gaps = engine.find_gaps(d)
+        self.assertTrue(any(g["kind"] == "up" for g in gaps))
+        self.assertTrue(any(g["kind"] == "down" for g in gaps))
+
+
+class DirectionTests(unittest.TestCase):
+    def test_uptrend_is_bullish(self):
+        cfg = engine.load_config({})
+        res = engine.direction(_uptrend(300), cfg)
+        self.assertEqual(res["mid"], "中期多头")
+
+    def test_downtrend_is_bearish(self):
+        cfg = engine.load_config({})
+        res = engine.direction(_downtrend(300), cfg)
+        self.assertEqual(res["mid"], "中期空头")
+
+    def test_short_data_returns_insufficient(self):
+        res = engine.direction(_ohlc([1, 2, 3]), engine.load_config({}))
+        self.assertEqual(res["mid"], "数据不足")
+
+    def test_switch_conditions_three_states(self):
+        for mid in ("中期多头", "中期空头", "震荡"):
+            sw = engine.switch_conditions({"mid": mid})
+            self.assertIn("strong_to", sw)
+            self.assertIn("weak_to", sw)
+            self.assertTrue(sw["strong_to"] and sw["weak_to"])
+
+
+class ShortCountTests(unittest.TestCase):
+    def test_score_range_and_env(self):
+        cfg = engine.load_config({})
+        d = engine.indicators(_uptrend(300), cfg)
+        d["sar_bull"] = True
+        out = engine.short_count(d, None, cfg)
+        self.assertIsNotNone(out["score"])
+        self.assertTrue(0 <= out["score"] <= 10)
+        self.assertEqual(out["breadth_flag"], "N/A")
+
+    def test_width_available_counts_s8(self):
+        cfg = engine.load_config({})
+        d = engine.indicators(_uptrend(300), cfg)
+        d["sar_bull"] = True
+        breadth = {"up_ratio": 0.7, "new_high": 100, "new_low": 10, "limit_net": 20}
+        out = engine.short_count(d, breadth, cfg)
+        self.assertTrue(out["flags"]["S8"] is True)
+        self.assertTrue(out["flags"]["S9"] is True)
+        self.assertEqual(out["breadth_flag"], "OK")
+
+    def test_width_missing_flags_none_not_counted(self):
+        cfg = engine.load_config({})
+        d = engine.indicators(_uptrend(300), cfg)
+        d["sar_bull"] = False
+        out = engine.short_count(d, None, cfg)
+        self.assertIsNone(out["flags"]["S8"])
+        self.assertIsNone(out["flags"]["S9"])
+
+
+class KeyLevelTests(unittest.TestCase):
+    def test_key_levels_returns_zones(self):
+        cfg = engine.load_config({})
+        d = _uptrend(300)
+        out = engine.key_levels(d, cfg)
+        self.assertIn("pressure", out)
+        self.assertIn("support", out)
+        if out["pressure"]:
+            self.assertLess(out["pressure"]["lower"], out["pressure"]["upper"])
+
+    def test_key_levels_empty_data_safe(self):
+        out = engine.key_levels(pd.DataFrame(), engine.load_config({}))
+        self.assertIn("info", out)
+
+
+class EnvironmentTests(unittest.TestCase):
+    def test_all_bullish_is_strong(self):
+        res = [{"mid": "中期多头", "close_above_ma60": True, "vol_price": "放量上涨"} for _ in range(4)]
+        self.assertEqual(engine.classify_environment(res), "强势")
+
+    def test_all_bearish_is_weak_or_systemic(self):
+        res = [{"mid": "中期空头", "close_above_ma60": False, "vol_price": "放量下跌"} for _ in range(4)]
+        self.assertIn(engine.classify_environment(res), ("弱势", "系统性弱势"))
+
+    def test_cross_market_consistency(self):
+        results = [
+            {"code": "sh000001", "mid": "中期多头"},
+            {"code": "sz399006", "mid": "中期多头"},
+            {"code": "hkHSI", "mid": "中期多头"},
+            {"code": "hkHSTECH", "mid": "中期多头"},
+        ]
+        out = engine.cross_market(results, {})
+        self.assertEqual(out["consistency"], "一致多头")
+
+    def test_relative_strength(self):
+        base = pd.Series([100 + i for i in range(80)])
+        other = pd.Series([100 + i * 1.5 for i in range(80)])
+        out = engine.relative_strength({"sh000001": base, "sz399006": other}, "sh000001", 20)
+        self.assertGreater(out["sz399006"]["rs20"], 0)
+
+
+class SourceCacheTests(unittest.TestCase):
+    def test_week_close_date_weekday(self):
+        # 2026-12-21 是周一，本周五为 12-25
+        for dd in range(21, 26):
+            self.assertEqual(_last_week_close_date(date(2026, 12, dd)), date(2026, 12, 25))
+
+    def test_cache_roundtrip(self):
+        with tempfile.TemporaryDirectory() as td:
+            cache = IndexCache(Path(td))
+            df = pd.DataFrame({"time": pd.date_range("2025-01-01", periods=5, freq="B"),
+                               "close": [1, 2, 3, 4, 5], "high": [2] * 5, "low": [0] * 5,
+                               "open": [1] * 5, "volume": [10.0] * 5, "amount": [100.0] * 5})
+            merged = cache.merge("sh000001", "daily", df, 10)
+            self.assertEqual(len(merged), 5)
+            loaded = cache.load("sh000001", "daily")
+            self.assertEqual(len(loaded), 5)
+            # 增量追加同一天 → 去重不增长
+            merged2 = cache.merge("sh000001", "daily", df, 10)
+            self.assertEqual(len(merged2), 5)
+
+    def test_parse_kline_table(self):
+        text = """| code | date | open | last | high | low | volume | amount |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| sh000001 | 2026-12-18 | 10 | 11 | 12 | 9 | 100 | 1000 |
+| sh000001 | 2026-12-17 | 9 | 10 | 11 | 8 | 90 | 900 |
+"""
+        out = _parse_kline(text)
+        self.assertIn("sh000001", out)
+        self.assertEqual(len(out["sh000001"]), 2)
+        # 解析后按 time 升序：第一行是 12-17（close=10），末行是 12-18（close=11）
+        self.assertEqual(float(out["sh000001"]["close"].iloc[0]), 10.0)
+        self.assertEqual(float(out["sh000001"]["close"].iloc[-1]), 11.0)
+
+
+class RenderTests(unittest.TestCase):
+    def test_board_block_empty_when_no_snapshot(self):
+        from domains.market_trend import render
+        orig = render.LATEST
+        render.LATEST = Path("/tmp/no_such_market_trend_snapshot_xyz.json")
+        try:
+            self.assertEqual(render.board_block(), "")
+        finally:
+            render.LATEST = orig
+
+    def test_board_block_renders_rows(self):
+        from domains.market_trend import render
+        payload = {
+            "as_of": "2026-12-18", "environment": "震荡", "consistency": "结构分化",
+            "a_style": "均衡", "hk_style": "科技占优",
+            "breadth": {"up_ratio": 0.45},
+            "indices": [
+                {"name": "上证指数", "close": 3600.0, "pct_chg": 0.5,
+                 "mid": "中期多头", "phase": "多头延续", "short_score": 6,
+                 "breadth_flag": "OK", "pressure": {"lower": 3700, "upper": 3750},
+                 "support": {"lower": 3500, "upper": 3550}},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            from domains.market_trend import render as r
+            orig = r.LATEST
+            r.LATEST = Path(td) / "latest.json"
+            r.LATEST.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            try:
+                html = r.board_block()
+                self.assertIn("收盘市场总结", html)
+                self.assertIn("上证指数", html)
+                self.assertIn("3700~3750", html)
+            finally:
+                r.LATEST = orig
+
+
+if __name__ == "__main__":
+    unittest.main()

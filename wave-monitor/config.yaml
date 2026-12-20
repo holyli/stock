@@ -103,6 +103,26 @@ sar:
       af_step: 0.02
       af_max: 0.2
 
+# 收盘市场总结（domains/market_trend/；四大指数纯技术观察，内置 18:30 日线轮；不参与买卖点判定）
+market_trend:
+  enabled: true
+  daily_bars: 750        # 日线约 3 年
+  weekly_bars: 520       # 周线约 10 年
+  swing:
+    short: 5             # 短线摆动窗口（方案 4.1）
+    mid: 12              # 中线摆动窗口
+  swing_atr_mult: 1.5    # 波段幅度下限（×ATR14）
+  pivot:
+    min_segments: 3      # 中枢最少重叠段
+    min_bars: 15         # 中枢最少持续 K 线
+  key_level_atr_mult: 5.0      # 关键位距现价上限（×ATR14）
+  key_level_merge_atr: 1.0     # 相邻点位合并阈值（×ATR14）
+  indices:               # 指数清单（code/名称/市场/相对强弱基准）
+    - {code: sh000001, name: 上证指数, market: cn, benchmark: sh000001}
+    - {code: sz399006, name: 创业板指, market: cn, benchmark: sh000001}
+    - {code: hkHSI, name: 恒生指数, market: hk, benchmark: hkHSI}
+    - {code: hkHSTECH, name: 恒生科技指数, market: hk, benchmark: hkHSI}
+
 periods:
   # 日线与 60 分钟彻底分离；定时全部优先 WorkBuddy automation 驱动， 3分钟后用launchd兜底
   #   60 分钟：交易日 10:45 / 11:45 / 14:15 / 16:45

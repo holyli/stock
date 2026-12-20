@@ -308,6 +308,13 @@ def _scan(cfg: dict, logger: logging.Logger, symbols: list[dict],
         except Exception as exc:  # noqa: BLE001 - 补单失败不影响扫描主流程
             logger.warning("补单重挂昨日撤单卖单失败: %s", exc)
     pending = trader.pending_orders() if trader else []
+    # 收盘市场总结（四大指数纯技术观察）：仅 18:30 日线全量轮执行，异常不影响主扫描。
+    if "daily" in periods and not trade_only and (cfg.get("market_trend") or {}).get("enabled"):
+        try:
+            from domains.market_trend.api import run_daily
+            run_daily(cfg, logger)
+        except Exception as exc:  # noqa: BLE001 - 总结失败不影响扫描/推送/账本
+            logger.warning("收盘市场总结生成失败：%s", exc)
     scan_log.record_run(items, pushed, failures, period_filter,
                         fills=fills, pending=pending)
     logger.info("本次结果已记入看板：output/扫描看板.html")

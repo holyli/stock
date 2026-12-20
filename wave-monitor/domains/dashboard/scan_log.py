@@ -24,6 +24,13 @@ BOARD = PROJECT_DIR / "output" / "扫描看板.html"
 KEEP_DAYS = 30         # 看板最多展示最近 30 天（约一个月）有数据的记录
 MAX_LINES = 800        # JSONL 超过这个行数时截断重写，避免无限增长
 
+# 收盘市场总结块的补充样式（仅该块出现时注入，复用全局 .card/.up/.down 变量）
+TREND_STYLE = """
+.trend-tbl td.num,.trend-tbl th.num{text-align:right;font-variant-numeric:tabular-nums}
+.trend-foot{padding:9px 16px;border-top:1px solid #f2f3f5;font-size:12.5px;color:#6b7280}
+.trend-foot b{color:var(--ink)}
+"""
+
 WEEKDAY = ["一", "二", "三", "四", "五", "六", "日"]
 
 # 成交溯源：{(symbol, filled_at): order.created_at}——老记录里没有 order_at 字段时，
@@ -710,6 +717,13 @@ def render_board() -> Path:
 
     trade_data = _trade_data(closes=closes)
     trade_bar = _trade_bar(trade_data)
+    # 收盘市场总结块（四大指数纯技术观察）：读 market_trend 快照，失败返回空串，看板不崩。
+    try:
+        from domains.market_trend.api import board_block
+        trend_block = board_block()
+        trend_style = TREND_STYLE if trend_block else ""
+    except Exception:  # noqa: BLE001 - 总结块不影响看板主结构
+        trend_block, trend_style = "", ""
     positions_block = _positions_block(trade_data)
     history_block = _history_block(trade_data)
     pending_line = _pending_line(_live_pending())
@@ -897,6 +911,7 @@ td.num{{text-align:right;font-variant-numeric:tabular-nums}}
 .empty{{margin:0;padding:18px 16px;color:var(--dim);font-size:13.5px}}
 .none{{margin:0;padding:14px 16px;color:var(--dim);font-size:13.5px}}
 code{{background:#f2f4f7;padding:1px 6px;border-radius:4px;font-size:12.5px}}
+{trend_style}
 </style></head><body><div class="wrap">
 <div class="headline">
 <div style="flex:1;min-width:0">
@@ -908,6 +923,7 @@ code{{background:#f2f4f7;padding:1px 6px;border-radius:4px;font-size:12.5px}}
 <div class="sub" style="margin-top:-14px">一轮一行：<b>本轮信号</b>＝这一轮识别到的 B/S 点；<b>本轮成交</b>＝这一轮撮合确认的成交（多半来自前几轮挂的单，角标为「挂→成」时刻），两者标的不同属正常。<br>
 周期标识：标的后的 <b>·m60</b>＝60 分钟标的，<b>·日线</b>＝日线标的（每只标的只跑一个周期，m60 与日线分别独立扫描）。</div>
 {trade_bar}
+{trend_block}
 {pending_line}
 {positions_block}
 {observe_block}
