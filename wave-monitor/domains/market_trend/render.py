@@ -7,7 +7,8 @@ from __future__ import annotations
 from pathlib import Path
 
 PROJECT_DIR = Path(__file__).resolve().parents[2]
-LATEST = PROJECT_DIR / "data" / "market_trend" / "latest.json"
+SNAPSHOT_DIR = PROJECT_DIR / "data" / "market_trend"
+LATEST = SNAPSHOT_DIR / "latest.json"
 
 
 def _load() -> dict | None:
@@ -16,6 +17,61 @@ def _load() -> dict | None:
         return json.loads(LATEST.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+
+
+def load_day(day: str) -> dict | None:
+    """读指定交易日的快照（YYYY-MM-DD.json）；不存在或无效返回 None。"""
+    import json
+    if not day:
+        return None
+    try:
+        return json.loads((SNAPSHOT_DIR / f"{day}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def day_line(day: str) -> str:
+    """某交易日详情块内嵌的「收盘市场总结」精简行。
+
+    读当天快照（非 latest，历史每天各自保留不被覆盖）。
+    无快照 / 全「计算失败」降级 → 返回空串，该日不显示。
+    """
+    data = load_day(day)
+    if not data or not data.get("indices"):
+        return ""
+    idx = data["indices"]
+    # 全计算失败/数据不足（如周日降级快照）不显示
+    if all((not r.get("close") or r.get("mid") in ("计算失败", "数据不足"))
+           for r in idx):
+        return ""
+    env = _esc(data.get("environment", "NA"))
+    consistency = _esc(data.get("consistency", "NA"))
+    as_of = _esc(data.get("as_of", day))
+    parts = []
+    for r in idx:
+        mid = r.get("mid", "NA")
+        if mid in ("计算失败", "数据不足") or not r.get("close"):
+            continue
+        parts.append(f'{_esc(r.get("name", r.get("code")))} '
+                     f'{_dir_tag(mid, r.get("phase", ""))} '
+                     f'{_short_dir_tag(r.get("short_env", "NA"))}')
+    if not parts:
+        return ""
+    return ('<div class="mt-line"><span class="mt-cap">收盘市场总结</span>'
+            f'<span class="mt-env">环境 <b>{env}</b> · {consistency}</span>'
+            '<span class="mt-idx">' + ' ｜ '.join(parts) + '</span>'
+            f'<span class="mt-date">截止 {as_of}</span></div>')
+
+
+DAY_STYLE = """
+.mt-line{padding:8px 16px;background:#fbfcfe;border-bottom:1px solid #f2f3f5;
+  font-size:12.5px;line-height:1.9;display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline}
+.mt-line .mt-cap{font-weight:600;color:#374151}
+.mt-line .mt-env b{color:#1a1d21}
+.mt-line .mt-idx{color:#4b5563}
+.mt-line .mt-idx .tag{margin-right:2px;font-size:11.5px;padding:0 7px}
+.mt-line .mt-date{margin-left:auto;color:#a3a9b3;font-size:11.5px}
+"""
 
 
 def _esc(s) -> str:

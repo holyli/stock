@@ -286,5 +286,55 @@ class RenderTests(unittest.TestCase):
                 r.LATEST = orig
 
 
+    def test_day_line_reads_specific_day(self):
+        """day_line 读指定交易日快照，渲染精简行（环境/中线/短线方向）。"""
+        from domains.market_trend import render as r
+        payload = {
+            "as_of": "2026-12-18", "environment": "弱势", "consistency": "一致空头",
+            "indices": [
+                {"name": "上证指数", "close": 3619.74, "mid": "中期空头",
+                 "phase": "空头衰减", "short_env": "短线震荡、信号分化"},
+                {"name": "创业板指", "close": 2338.39, "mid": "中期空头",
+                 "phase": "空头衰减", "short_env": "短线弱势确认"},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            orig = r.SNAPSHOT_DIR
+            r.SNAPSHOT_DIR = Path(td)
+            (Path(td) / "2026-12-18.json").write_text(
+                json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            try:
+                html = r.day_line("2026-12-18")
+                self.assertIn("收盘市场总结", html)
+                self.assertIn("弱势", html)
+                self.assertIn("上证指数", html)
+                self.assertIn("短线弱势确认", html)
+            finally:
+                r.SNAPSHOT_DIR = orig
+
+    def test_day_line_empty_for_missing_or_degraded(self):
+        """无当日快照，或全计算失败降级快照 → 不显示。"""
+        from domains.market_trend import render as r
+        degraded = {
+            "as_of": "2026-12-20", "environment": "偏弱震荡", "consistency": "震荡",
+            "indices": [{"name": "上证指数", "close": None, "mid": "计算失败"}],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            orig = r.SNAPSHOT_DIR
+            r.SNAPSHOT_DIR = Path(td)
+            (Path(td) / "2026-12-20.json").write_text(
+                json.dumps(degraded, ensure_ascii=False), encoding="utf-8")
+            try:
+                self.assertEqual(r.day_line("2026-12-17"), "")  # 无快照
+                self.assertEqual(r.day_line("2026-12-20"), "")  # 全失败降级
+            finally:
+                r.SNAPSHOT_DIR = orig
+
+    def test_api_exports_day_line(self):
+        from domains.market_trend.api import day_line, DAY_STYLE
+        self.assertTrue(callable(day_line))
+        self.assertIn(".mt-line", DAY_STYLE)
+
+
 if __name__ == "__main__":
     unittest.main()

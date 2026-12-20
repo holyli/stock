@@ -24,12 +24,8 @@ BOARD = PROJECT_DIR / "output" / "扫描看板.html"
 KEEP_DAYS = 30         # 看板最多展示最近 30 天（约一个月）有数据的记录
 MAX_LINES = 800        # JSONL 超过这个行数时截断重写，避免无限增长
 
-# 收盘市场总结块的补充样式（仅该块出现时注入，复用全局 .card/.up/.down 变量）
-TREND_STYLE = """
-.trend-tbl td.num,.trend-tbl th.num{text-align:right;font-variant-numeric:tabular-nums}
-.trend-foot{padding:9px 16px;border-top:1px solid #f2f3f5;font-size:12.5px;color:#6b7280}
-.trend-foot b{color:var(--ink)}
-"""
+# 收盘市场总结：按交易日嵌入每日详情块（样式由 market_trend.render.DAY_STYLE 提供，
+# 经 render_board 注入）。不再有顶部固定块，也不再读 latest.json。
 
 WEEKDAY = ["一", "二", "三", "四", "五", "六", "日"]
 
@@ -717,13 +713,13 @@ def render_board() -> Path:
 
     trade_data = _trade_data(closes=closes)
     trade_bar = _trade_bar(trade_data)
-    # 收盘市场总结块（四大指数纯技术观察）：读 market_trend 快照，失败返回空串，看板不崩。
+    # 收盘市场总结：按交易日嵌入每日详情块（每天一份、读当天快照，历史不被 latest 覆盖）。
+    # 取 day_line 与样式，任一失败都不影响看板主结构。
     try:
-        from domains.market_trend.api import board_block
-        trend_block = board_block()
-        trend_style = TREND_STYLE if trend_block else ""
+        from domains.market_trend.api import day_line as _mt_day_line, DAY_STYLE as _mt_day_style
+        trend_style = _mt_day_style
     except Exception:  # noqa: BLE001 - 总结块不影响看板主结构
-        trend_block, trend_style = "", ""
+        _mt_day_line, trend_style = None, ""
     positions_block = _positions_block(trade_data)
     history_block = _history_block(trade_data)
     pending_line = _pending_line(_live_pending())
@@ -824,7 +820,12 @@ def render_board() -> Path:
 
         table = ('<table class="runs"><thead><tr><th>时间</th><th>事件</th></tr></thead>'
                  '<tbody>' + "".join(_run_row(r) for r in runs) + '</tbody></table>')
-        blocks.append(f'<section class="day">{head}{table}</section>')
+        # 收盘市场总结：当日快照内嵌到该交易日详情块，历史每天各自保留（互不覆盖）
+        try:
+            mt_line = _mt_day_line(d) if _mt_day_line else ""
+        except Exception:  # noqa: BLE001 - 单日总结失败不影响该日扫描记录
+            mt_line = ""
+        blocks.append(f'<section class="day">{head}{mt_line}{table}</section>')
 
     if not blocks:
         blocks = ['<p class="none" style="margin-top:20px">还没有扫描记录。'
@@ -923,7 +924,6 @@ code{{background:#f2f4f7;padding:1px 6px;border-radius:4px;font-size:12.5px}}
 <div class="sub" style="margin-top:-14px">一轮一行：<b>本轮信号</b>＝这一轮识别到的 B/S 点；<b>本轮成交</b>＝这一轮撮合确认的成交（多半来自前几轮挂的单，角标为「挂→成」时刻），两者标的不同属正常。<br>
 周期标识：标的后的 <b>·m60</b>＝60 分钟标的，<b>·日线</b>＝日线标的（每只标的只跑一个周期，m60 与日线分别独立扫描）。</div>
 {trade_bar}
-{trend_block}
 {pending_line}
 {positions_block}
 {observe_block}
