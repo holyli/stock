@@ -34,6 +34,18 @@ def _dir_tag(mid: str, phase: str) -> str:
     return f'<span class="tag {cls}">{_esc(mid)}</span> <span class="dim">{_esc(phase)}</span>'
 
 
+def _short_dir_tag(env: str) -> str:
+    """短线方向（方案 14.1 独立列）：强势/偏强=红，弱势=绿，震荡/NA=灰（A股习惯）。"""
+    env = env or "NA"
+    if "强势" in env or "偏强" in env:
+        cls = "up"
+    elif "弱势" in env:
+        cls = "down"
+    else:
+        cls = "flat"
+    return f'<span class="tag {cls}">{_esc(env)}</span>'
+
+
 def board_block() -> str:
     """返回看板「收盘市场总结」HTML 块；无数据返回空串。"""
     data = _load()
@@ -61,6 +73,7 @@ def board_block() -> str:
             f'<td class="num">{close_txt}</td>'
             f'<td class="num">{pct_txt}</td>'
             f'<td>{_dir_tag(r.get("mid", "NA"), r.get("phase", ""))}</td>'
+            f'<td>{_short_dir_tag(r.get("short_env", "NA"))}</td>'
             f'<td class="num">{score_txt}{note_html}</td>'
             f'<td class="num">{_zone(r.get("pressure"))}</td>'
             f'<td class="num">{_zone(r.get("support"))}</td>'
@@ -84,7 +97,7 @@ def board_block() -> str:
         '<div style="overflow-x:auto">'
         '<table class="trend-tbl"><thead><tr>'
         '<th>指数</th><th class="num">收盘</th><th class="num">涨跌</th>'
-        '<th>中线方向 · 阶段</th><th class="num">短线数</th>'
+        '<th>中线方向 · 阶段</th><th>短线方向</th><th class="num">短线数</th>'
         '<th class="num">核心压力区</th><th class="num">核心支撑区</th>'
         '</tr></thead><tbody>' + "".join(rows) + '</tbody></table></div>'
         f'<div class="trend-foot">{foot}</div>'

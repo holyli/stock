@@ -265,6 +265,7 @@ class RenderTests(unittest.TestCase):
             "indices": [
                 {"name": "上证指数", "close": 3600.0, "pct_chg": 0.5,
                  "mid": "中期多头", "phase": "多头延续", "short_score": 6,
+                 "short_env": "短线偏强或修复",
                  "breadth_flag": "OK", "pressure": {"lower": 3700, "upper": 3750},
                  "support": {"lower": 3500, "upper": 3550}},
             ],
@@ -279,6 +280,8 @@ class RenderTests(unittest.TestCase):
                 self.assertIn("收盘市场总结", html)
                 self.assertIn("上证指数", html)
                 self.assertIn("3700~3750", html)
+                self.assertIn("短线方向", html)
+                self.assertIn("短线偏强或修复", html)
             finally:
                 r.LATEST = orig
 
