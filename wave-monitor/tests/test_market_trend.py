@@ -287,7 +287,7 @@ class RenderTests(unittest.TestCase):
 
 
     def test_day_line_reads_specific_day(self):
-        """day_line 读指定交易日快照，渲染精简行（环境/中线/短线方向）。"""
+        """day_line 读指定交易日快照，四指数各一行、中线+短线方向都展示。"""
         from domains.market_trend import render as r
         payload = {
             "as_of": "2026-12-18", "environment": "弱势", "consistency": "一致空头",
@@ -308,7 +308,13 @@ class RenderTests(unittest.TestCase):
                 self.assertIn("收盘市场总结", html)
                 self.assertIn("弱势", html)
                 self.assertIn("上证指数", html)
-                self.assertIn("短线弱势确认", html)
+                self.assertIn("中期空头", html)      # 中线方向
+                self.assertIn("短线弱势确认", html)  # 短线方向
+                # 表头 1 行 + 每指数 1 行（共 3 行 tr）
+                self.assertEqual(html.count("<tr>"), 3)
+                # 中线/短线两列表头都在
+                self.assertIn("中线方向", html)
+                self.assertIn("短线方向", html)
             finally:
                 r.SNAPSHOT_DIR = orig
 
@@ -333,7 +339,7 @@ class RenderTests(unittest.TestCase):
     def test_api_exports_day_line(self):
         from domains.market_trend.api import day_line, DAY_STYLE
         self.assertTrue(callable(day_line))
-        self.assertIn(".mt-line", DAY_STYLE)
+        self.assertIn(".mt-block", DAY_STYLE)
 
 
 if __name__ == "__main__":

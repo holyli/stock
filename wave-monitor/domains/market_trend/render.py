@@ -30,10 +30,17 @@ def load_day(day: str) -> dict | None:
         return None
 
 
-def day_line(day: str) -> str:
-    """某交易日详情块内嵌的「收盘市场总结」精简行。
+# 每指数一行的表头（方案 14.1：中线方向 + 短线方向并列）
+_THEAD = (
+    '<tr><th>指数</th><th class="num">收盘</th><th class="num">涨跌</th>'
+    '<th>中线方向 · 阶段</th><th>短线方向</th><th class="num">短线数</th>'
+    '<th class="num">核心压力区</th><th class="num">核心支撑区</th></tr>')
 
-    读当天快照（非 latest，历史每天各自保留不被覆盖）。
+
+def day_line(day: str) -> str:
+    """某交易日详情块内嵌的「收盘市场总结」表：四指数各一行（中线+短线方向）。
+
+    读当天快照（非 latest，历史每天各自保留不被覆盖）；渲染与 board_block 同构。
     无快照 / 全「计算失败」降级 → 返回空串，该日不显示。
     """
     data = load_day(day)
@@ -44,33 +51,26 @@ def day_line(day: str) -> str:
     if all((not r.get("close") or r.get("mid") in ("计算失败", "数据不足"))
            for r in idx):
         return ""
+    rows = _rows_html(data)
+    if not rows:
+        return ""
     env = _esc(data.get("environment", "NA"))
     consistency = _esc(data.get("consistency", "NA"))
     as_of = _esc(data.get("as_of", day))
-    parts = []
-    for r in idx:
-        mid = r.get("mid", "NA")
-        if mid in ("计算失败", "数据不足") or not r.get("close"):
-            continue
-        parts.append(f'{_esc(r.get("name", r.get("code")))} '
-                     f'{_dir_tag(mid, r.get("phase", ""))} '
-                     f'{_short_dir_tag(r.get("short_env", "NA"))}')
-    if not parts:
-        return ""
-    return ('<div class="mt-line"><span class="mt-cap">收盘市场总结</span>'
-            f'<span class="mt-env">环境 <b>{env}</b> · {consistency}</span>'
-            '<span class="mt-idx">' + ' ｜ '.join(parts) + '</span>'
-            f'<span class="mt-date">截止 {as_of}</span></div>')
+    cap = (f'收盘市场总结 · 环境 <b>{env}</b> · {consistency} · 截止 {as_of}')
+    return ('<div class="mt-block">'
+            f'<div class="mt-cap">{cap}</div>'
+            '<div style="overflow-x:auto">'
+            f'<table class="trend-tbl"><thead>{_THEAD}</thead>'
+            f'<tbody>{rows}</tbody></table></div></div>')
 
 
 DAY_STYLE = """
-.mt-line{padding:8px 16px;background:#fbfcfe;border-bottom:1px solid #f2f3f5;
-  font-size:12.5px;line-height:1.9;display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline}
-.mt-line .mt-cap{font-weight:600;color:#374151}
-.mt-line .mt-env b{color:#1a1d21}
-.mt-line .mt-idx{color:#4b5563}
-.mt-line .mt-idx .tag{margin-right:2px;font-size:11.5px;padding:0 7px}
-.mt-line .mt-date{margin-left:auto;color:#a3a9b3;font-size:11.5px}
+.mt-block{margin:10px 16px;padding:8px 10px;background:#fbfcfe;border:1px solid #eef1f5;border-radius:8px}
+.mt-block .mt-cap{font-size:12.5px;color:#4b5563;font-weight:600;margin-bottom:5px}
+.mt-block .mt-cap b{color:#1a1d21}
+.mt-block .trend-tbl{font-size:12px;background:transparent}
+.mt-block .trend-tbl th{padding:5px 8px;background:transparent}
 """
 
 
@@ -102,12 +102,8 @@ def _short_dir_tag(env: str) -> str:
     return f'<span class="tag {cls}">{_esc(env)}</span>'
 
 
-def board_block() -> str:
-    """返回看板「收盘市场总结」HTML 块；无数据返回空串。"""
-    data = _load()
-    if not data or not data.get("indices"):
-        return ""
-
+def _rows_html(data: dict) -> str:
+    """每指数一行（8 列：指数/收盘/涨跌/中线方向·阶段/短线方向/短线数/压力/支撑）。"""
     rows = []
     for r in data["indices"]:
         pct = r.get("pct_chg")
@@ -120,7 +116,6 @@ def board_block() -> str:
         close_txt = f'{close:,.2f}' if close is not None else '<span class="dim">—</span>'
         score = r.get("short_score")
         score_txt = f'{score}/10' if score is not None else '<span class="dim">NA</span>'
-        note = r.get("short_note") or ""
         note_html = (f'<span class="ptag">宽度N/A</span>' if r.get("breadth_flag") == "N/A"
                      else "")
         rows.append(
@@ -134,6 +129,16 @@ def board_block() -> str:
             f'<td class="num">{_zone(r.get("pressure"))}</td>'
             f'<td class="num">{_zone(r.get("support"))}</td>'
             f'</tr>')
+    return "".join(rows)
+
+
+def board_block() -> str:
+    """返回看板「收盘市场总结」HTML 块；无数据返回空串。"""
+    data = _load()
+    if not data or not data.get("indices"):
+        return ""
+
+    rows = _rows_html(data)
 
     env = _esc(data.get("environment", "NA"))
     consistency = _esc(data.get("consistency", "NA"))
@@ -151,11 +156,8 @@ def board_block() -> str:
         '<div class="card trend">'
         '<h2>收盘市场总结 · 四大指数纯技术观察（收盘确认 / 不复权）</h2>'
         '<div style="overflow-x:auto">'
-        '<table class="trend-tbl"><thead><tr>'
-        '<th>指数</th><th class="num">收盘</th><th class="num">涨跌</th>'
-        '<th>中线方向 · 阶段</th><th>短线方向</th><th class="num">短线数</th>'
-        '<th class="num">核心压力区</th><th class="num">核心支撑区</th>'
-        '</tr></thead><tbody>' + "".join(rows) + '</tbody></table></div>'
+        f'<table class="trend-tbl"><thead>{_THEAD}</thead>'
+        f'<tbody>{rows}</tbody></table></div>'
         f'<div class="trend-foot">{foot}</div>'
         '</div>')
 
