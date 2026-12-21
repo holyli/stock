@@ -30,10 +30,10 @@ def load_day(day: str) -> dict | None:
         return None
 
 
-# 每指数一行的表头（方案 14.1：中线方向 + 短线方向并列）
+# 每指数一行的表头（方案 14.1：中线方向 + 短线方向并列；短线数与其分档重复，已去除）
 _THEAD = (
     '<tr><th>指数</th><th class="num">收盘</th><th class="num">涨跌</th>'
-    '<th>中线方向 · 阶段</th><th>短线方向</th><th class="num">短线数</th>'
+    '<th>中线方向 · 阶段</th><th>短线方向</th>'
     '<th class="num">核心压力区</th><th class="num">核心支撑区</th></tr>')
 
 
@@ -103,7 +103,11 @@ def _short_dir_tag(env: str) -> str:
 
 
 def _rows_html(data: dict) -> str:
-    """每指数一行（8 列：指数/收盘/涨跌/中线方向·阶段/短线方向/短线数/压力/支撑）。"""
+    """每指数一行（7 列：指数/收盘/涨跌/中线方向·阶段/短线方向/压力/支撑）。
+
+    短线数（S1~S10 条件计数）与短线方向是同一数值的两种呈现，按用户要求去除，
+    只保留更易读的短线方向分档；港股宽度不可得时在短线方向列加「宽度N/A」标注。
+    """
     rows = []
     for r in data["indices"]:
         pct = r.get("pct_chg")
@@ -114,18 +118,16 @@ def _rows_html(data: dict) -> str:
             pct_txt = f'<b class="{cls}">{pct:+.2f}%</b>'
         close = r.get("close")
         close_txt = f'{close:,.2f}' if close is not None else '<span class="dim">—</span>'
-        score = r.get("short_score")
-        score_txt = f'{score}/10' if score is not None else '<span class="dim">NA</span>'
-        note_html = (f'<span class="ptag">宽度N/A</span>' if r.get("breadth_flag") == "N/A"
-                     else "")
+        short_html = _short_dir_tag(r.get("short_env", "NA"))
+        if r.get("breadth_flag") == "N/A":
+            short_html += '<span class="ptag">宽度N/A</span>'
         rows.append(
             '<tr>'
             f'<td class="nm">{_esc(r.get("name", r.get("code")))}</td>'
             f'<td class="num">{close_txt}</td>'
             f'<td class="num">{pct_txt}</td>'
             f'<td>{_dir_tag(r.get("mid", "NA"), r.get("phase", ""))}</td>'
-            f'<td>{_short_dir_tag(r.get("short_env", "NA"))}</td>'
-            f'<td class="num">{score_txt}{note_html}</td>'
+            f'<td>{short_html}</td>'
             f'<td class="num">{_zone(r.get("pressure"))}</td>'
             f'<td class="num">{_zone(r.get("support"))}</td>'
             f'</tr>')

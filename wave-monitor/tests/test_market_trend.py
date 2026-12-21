@@ -268,6 +268,11 @@ class RenderTests(unittest.TestCase):
                  "short_env": "短线偏强或修复",
                  "breadth_flag": "OK", "pressure": {"lower": 3700, "upper": 3750},
                  "support": {"lower": 3500, "upper": 3550}},
+                {"name": "恒生指数", "close": 22000.0, "pct_chg": -0.3,
+                 "mid": "中期空头", "phase": "空头衰减", "short_score": 2,
+                 "short_env": "短线弱势确认",
+                 "breadth_flag": "N/A", "pressure": {"lower": 22300, "upper": 22500},
+                 "support": None},
             ],
         }
         with tempfile.TemporaryDirectory() as td:
@@ -282,6 +287,11 @@ class RenderTests(unittest.TestCase):
                 self.assertIn("3700~3750", html)
                 self.assertIn("短线方向", html)
                 self.assertIn("短线偏强或修复", html)
+                # 短线数列已去除（与短线方向重复），仅 7 列
+                self.assertNotIn("短线数", html)
+                self.assertEqual(html.count("<th>") + html.count("<th class"), 7)
+                # 港股宽度 N/A 标注并入短线方向列
+                self.assertIn("宽度N/A", html)
             finally:
                 r.LATEST = orig
 
