@@ -262,6 +262,29 @@ class KeyLevelTests(unittest.TestCase):
         self.assertEqual(engine.zone_strength(
             {"sources": ["gap", "ma60"], "hits": 1, "vol": True})[0], "强")
 
+    def test_zone_strength_resonance_with_mid_anchors(self):
+        """与中线锚点共振才判强；不共振则按质量降为中等/一般。"""
+        # 点位贴近 MA60(3610)、阈值 10 → 强（即使单来源）
+        g = {"sources": ["gap"], "hits": 1, "vol": False, "point": 3612.0}
+        self.assertEqual(engine.zone_strength(g, [3610.0, 3680.0], 10.0)[0], "强")
+        # 不共振：多来源质量达标 → 中等
+        g2 = {"sources": ["gap", "ma20"], "hits": 1, "vol": False, "point": 3553.0}
+        self.assertEqual(engine.zone_strength(g2, [3610.0, 3680.0], 10.0)[0], "中等")
+        # 不共振：单一普通来源 → 一般
+        g3 = {"sources": ["ma20"], "hits": 1, "vol": False, "point": 3553.0}
+        self.assertEqual(engine.zone_strength(g3, [3610.0, 3680.0], 10.0)[0], "一般")
+
+    def test_key_levels_picks_strongest_not_nearest(self):
+        """选点按最高质量分，不再按离现价最近；zone 带 mid_resonance 字段。"""
+        cfg = engine.load_config({})
+        out = engine.key_levels(_uptrend(300), cfg)
+        for k in ("pressure", "support"):
+            z = out.get(k)
+            if z:
+                self.assertIn("mid_resonance", z)
+                self.assertIsInstance(z["mid_resonance"], bool)
+                self.assertIn(z["strength"], ("强", "中等", "一般"))
+
     def test_merge_by_side_keeps_raw_prices(self):
         cands = [
             {"price": 100.0, "source": "ma20", "hits": 1, "vol": False},

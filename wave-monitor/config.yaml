@@ -117,6 +117,7 @@ market_trend:
     min_bars: 15         # 中枢最少持续 K 线
   key_level_atr_mult: 5.0      # 关键位距现价上限（×ATR14）
   key_level_merge_atr: 1.0     # 相邻点位合并阈值（×ATR14）
+  mid_resonance_atr: 0.5       # 关键点位与中线锚点(MA60/120/250+中枢沿)共振阈值（×ATR14）
   indices:               # 指数清单（code/名称/市场/相对强弱基准）
     - {code: sh000001, name: 上证指数, market: cn, benchmark: sh000001}
     - {code: sz399006, name: 创业板指, market: cn, benchmark: sh000001}

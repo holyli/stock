@@ -32,6 +32,7 @@ DEFAULTS = {
     "pivot": {"min_segments": 3, "min_bars": 15},  # 方案 5.2
     "key_level_atr_mult": 5.0,                  # 关键位距现价 ≤5×ATR（方案 8.1）
     "key_level_merge_atr": 1.0,                 # 相邻关键点合并阈值（方案 8.2）
+    "mid_resonance_atr": 0.5,                   # 与中线锚点(MA60/120/250+中枢沿)共振阈值（方案 8.2）
     "env_bullish_ma": 60,                       # 环境分类主均线（方案 11）
 }
 
@@ -445,12 +446,17 @@ def short_count(d: pd.DataFrame, breadth: dict | None, cfg: dict) -> dict:
 
 # ---------------------------------------------------------------- 8. 关键点位
 
-def zone_strength(group: dict) -> tuple[str, int]:
-    """关键位强度三档（强/中等/一般），纯规则，基于方案 8.x 的三类质量信号。
+def zone_strength(group: dict, mid_anchors: list[float] | None = None,
+                  resonance_atr: float | None = None) -> tuple[str, int]:
+    """关键位强度三档（强/中等/一般），纯规则。
 
-    计分 = 不同来源数(1→1, 2→2, ≥3→3) + 含重要来源(1) + 测试≥2次或放量(1)。
-    重要来源 = 中枢边界/缺口/成交平台/周线高低（与方案质量过滤的 strong 一致）。
-    ≥4 → 强；==3 → 中等；≤2 → 一般。
+    档位由「该组点位是否与中线锚点共振」决定（用户 2026-12-21 定）：
+    - 强   = 点位与任一中线锚点(MA60/120/250 + 中枢上下沿)距离 ≤ 共振阈值(默认0.5×ATR)；
+    - 中等 = 不共振，但该组自身质量达标(≥2 个不同来源 或 含重要来源)；
+    - 一般 = 不共振且组内质量弱(单一普通来源)。
+
+    中线锚点由调用方传入（已换算成价格）；不传时退化为旧口径（按组自身分档），
+    保证旧单测 / 老调用仍可用。返回 (档位, 基础质量分) —— 基础分用于选最强组。
     """
     important = {"pivot_zg", "pivot_zd", "gap", "volume_profile",
                  "weekly_high", "weekly_low"}
@@ -460,6 +466,18 @@ def zone_strength(group: dict) -> tuple[str, int]:
         score += 1
     if group.get("hits", 1) >= 2 or group.get("vol"):
         score += 1
+
+    if mid_anchors:
+        point = group.get("point")
+        if point is not None:
+            thr = float(resonance_atr) if resonance_atr is not None else 0.5
+            # 阈值单位是 ATR：由调用方传入时 mid_anchors 已带 ATR 语义，thr 也按价格传入
+            if any(abs(float(point) - float(a)) <= thr for a in mid_anchors):
+                return "强", score
+            # 不共振：质量达标→中等，否则一般
+            quality = (len(sources) >= 2) or bool(sources & important)
+            return ("中等", score) if quality else ("一般", score)
+
     level = "强" if score >= 4 else ("中等" if score == 3 else "一般")
     return level, score
 
@@ -577,21 +595,43 @@ def key_levels(df: pd.DataFrame, cfg: dict, weekly: pd.DataFrame | None = None) 
     pressures = [cd for cd in kept if cd["price"] > c]
     supports = [cd for cd in kept if cd["price"] <= c]
 
+    # 中线锚点：MA60/120/250 + 中枢上下沿（用户点名的中线级别关口）。
+    # 用于判定关键点位是否与中线共振 —— 共振才判「强」。
+    mid_anchors: list[float] = []
+    for n in (60, 120, 250):
+        col = f"ma{n}"
+        if col in d.columns and not pd.isna(d[col].iloc[i]):
+            mid_anchors.append(float(d[col].iloc[i]))
+    if piv:
+        mid_anchors += [float(piv["zg"]), float(piv["zd"])]
+    resonance_thr = float(cfg["mid_resonance_atr"]) * atr
+
     def to_zone(items: list[dict]) -> dict | None:
         if not items:
             return None
-        g = items[0]
+        # 选点规则（用户 2026-12-21 定）：优先取「最强的一组」，不再取离现价最近。
+        # 先按基础质量分降序；同分组内再按共振优先、最终按离现价近者优先。
+        def _rank(g: dict):
+            q = zone_strength(g)[1]
+            gp = zone_point(g, g["price"] - atr / 2, g["price"] + atr / 2)[0]
+            reson = any(abs(gp - a) <= resonance_thr for a in mid_anchors)
+            return (-q, 0 if reson else 1, abs(g["price"] - c))
+        g = sorted(items, key=_rank)[0]
+
         p = g["price"]
         width = min(1.5 * atr, max(0.5 * atr, atr))
         lower, upper = round(p - width / 2, 2), round(p + width / 2, 2)
         point, basis = zone_point(g, lower, upper)
-        strength, score = zone_strength(g)
+        # 把点位写回 group 供 zone_strength 做共振判定
+        g = {**g, "point": point}
+        strength, score = zone_strength(g, mid_anchors, resonance_thr)
         return {"lower": lower, "upper": upper, "point": point, "basis": basis,
                 "strength": strength, "strength_score": score,
+                "mid_resonance": any(abs(point - a) <= resonance_thr for a in mid_anchors),
                 "sources": g["sources"]}
 
     pressure = to_zone(pressures)
-    support = to_zone(sorted(supports, key=lambda x: -x["price"]))
+    support = to_zone(supports)
     # 结构防守区：趋势已形成（多头/空头）时用最近中线低点/中枢下沿
     defense = None
     if piv and abs(float(piv["zd"] - c)) <= float(cfg["key_level_atr_mult"]) * atr:
