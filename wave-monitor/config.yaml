@@ -118,6 +118,7 @@ market_trend:
   key_level_atr_mult: 5.0      # 关键位距现价上限（×ATR14）
   key_level_merge_atr: 1.0     # 相邻点位合并阈值（×ATR14）
   mid_resonance_atr: 0.5       # 关键点位与中线锚点(MA60/120/250+中枢沿)共振阈值（×ATR14）
+  point_cluster_atr: 0.15      # 取点密度容差：多来源相近价视为重合（×ATR14）
   indices:               # 指数清单（code/名称/市场/相对强弱基准）
     - {code: sh000001, name: 上证指数, market: cn, benchmark: sh000001}
     - {code: sz399006, name: 创业板指, market: cn, benchmark: sh000001}
@@ -271,6 +272,10 @@ symbols:
     name: "优必选"
     period: "m60"
     mode: trade              # observe=仅观察不出信号；trade=参与交易
+  - code: "hk09626"
+    name: "哔哩哔哩-W"
+    period: "m60"
+    mode: trade              # observe=仅观察不出信号；trade=参与交易
   # A 股 · 沪市
   - code: "601318"
     name: "中国平安"
@@ -331,10 +336,6 @@ symbols:
     mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "002261"
     name: "拓维信息"
-    period: "m60"
-    mode: trade              # observe=仅观察不出信号；trade=参与交易
-  - code: "002180"
-    name: "奔图科技"
     period: "m60"
     mode: trade              # observe=仅观察不出信号；trade=参与交易
   - code: "002594"

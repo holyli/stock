@@ -33,6 +33,7 @@ DEFAULTS = {
     "key_level_atr_mult": 5.0,                  # 关键位距现价 ≤5×ATR（方案 8.1）
     "key_level_merge_atr": 1.0,                 # 相邻关键点合并阈值（方案 8.2）
     "mid_resonance_atr": 0.5,                   # 与中线锚点(MA60/120/250+中枢沿)共振阈值（方案 8.2）
+    "point_cluster_atr": 0.15,                  # 取点密度容差：多来源「相近价」视为重合（方案 8.1-5）
     "env_bullish_ma": 60,                       # 环境分类主均线（方案 11）
 }
 
@@ -482,20 +483,44 @@ def zone_strength(group: dict, mid_anchors: list[float] | None = None,
     return level, score
 
 
-def zone_point(group: dict, lower: float, upper: float) -> tuple[float, str]:
-    """从合并组取一个代表点位：多来源共振取原始价均值，否则取区间中值。
+def zone_point(group: dict, lower: float, upper: float,
+               tolerance: float = 0.0) -> tuple[float, str]:
+    """从合并组取代表点位：拟合到「不同来源最密集重合的价位」（用户 2026-12-21 定）。
 
-    共振定义：同一组内 >=2 个不同来源（均线/缺口/摆动点/中枢/成交平台/周线高低）
-    指向同一价位带。此时用组内所有原始候选价的算术均值，比区间中值更聚焦真实汇聚点。
-    单来源或无可分辨原始价时退回区间中值。
+    做法：以每个候选价为中心，统计容差 tolerance 内出现多少个「不同来源」；
+    取重合来源数最多的价位（密度峰值），点位 = 该簇内原始价的均值。
+    —— 这样两个渠道精确同价（如摆动低点+中枢下沿都在 3574）就会被选中，
+       不会被组内较远的单来源候选（如 3526 缺口下沿）用全体均值拉偏。
 
-    :return: (点位, 依据) —— 依据为 "resonance" 或 "mid"
+    并列时取价更集中（簇内价更少）的一簇。若没有任何两个来源在容差内重合
+    （每个价仅 1 个来源），退回全体原始价均值；单来源/无原始价退回区间中值。
+
+    :param tolerance: 密度聚类容差（价格单位，由调用方按 ATR 传入）；默认 0=仅精确同价重合
+    :return: (点位, 依据) —— 依据为 "resonance"（多来源密集）或 "mid"
     """
-    prices = group.get("prices") or []
-    sources = set(group.get("sources") or [])
-    if len(sources) >= 2 and prices:
-        return round(sum(float(x) for x in prices) / len(prices), 2), "resonance"
-    return round((lower + upper) / 2, 2), "mid"
+    prices = [float(x) for x in (group.get("prices") or [])]
+    raw_sources = list(group.get("sources") or [])
+    if not prices:
+        return round((lower + upper) / 2, 2), "mid"
+    if len(raw_sources) != len(prices):
+        raw_sources = [group.get("source", "?")] * len(prices)
+    distinct = set(raw_sources)
+    if len(distinct) < 2:
+        return round((lower + upper) / 2, 2), "mid"
+
+    best = None  # ((来源数, -簇内价数), 簇内价列表)
+    for p in prices:
+        in_cluster = [(pp, ss) for pp, ss in zip(prices, raw_sources)
+                      if abs(pp - p) <= tolerance]
+        n_src = len(set(ss for _, ss in in_cluster))
+        key = (n_src, -len(in_cluster))
+        if best is None or key > best[0]:
+            best = (key, [pp for pp, _ in in_cluster])
+
+    if best[0][0] <= 1:  # 无重合：全体均值
+        return round(sum(prices) / len(prices), 2), "resonance"
+    dense = best[1]       # 最密集簇的均值
+    return round(sum(dense) / len(dense), 2), "resonance"
 
 
 def merge_by_side(cands: list[dict], merge_thr: float, close: float) -> list[dict]:
@@ -605,6 +630,7 @@ def key_levels(df: pd.DataFrame, cfg: dict, weekly: pd.DataFrame | None = None) 
     if piv:
         mid_anchors += [float(piv["zg"]), float(piv["zd"])]
     resonance_thr = float(cfg["mid_resonance_atr"]) * atr
+    cluster_tol = float(cfg["point_cluster_atr"]) * atr  # 取点密度容差（价格单位）
 
     def to_zone(items: list[dict]) -> dict | None:
         if not items:
@@ -613,7 +639,7 @@ def key_levels(df: pd.DataFrame, cfg: dict, weekly: pd.DataFrame | None = None) 
         # 先按基础质量分降序；同分组内再按共振优先、最终按离现价近者优先。
         def _rank(g: dict):
             q = zone_strength(g)[1]
-            gp = zone_point(g, g["price"] - atr / 2, g["price"] + atr / 2)[0]
+            gp = zone_point(g, g["price"] - atr / 2, g["price"] + atr / 2, cluster_tol)[0]
             reson = any(abs(gp - a) <= resonance_thr for a in mid_anchors)
             return (-q, 0 if reson else 1, abs(g["price"] - c))
         g = sorted(items, key=_rank)[0]
@@ -621,7 +647,7 @@ def key_levels(df: pd.DataFrame, cfg: dict, weekly: pd.DataFrame | None = None) 
         p = g["price"]
         width = min(1.5 * atr, max(0.5 * atr, atr))
         lower, upper = round(p - width / 2, 2), round(p + width / 2, 2)
-        point, basis = zone_point(g, lower, upper)
+        point, basis = zone_point(g, lower, upper, cluster_tol)
         # 把点位写回 group 供 zone_strength 做共振判定
         g = {**g, "point": point}
         strength, score = zone_strength(g, mid_anchors, resonance_thr)

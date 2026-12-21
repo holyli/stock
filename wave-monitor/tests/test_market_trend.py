@@ -232,6 +232,23 @@ class KeyLevelTests(unittest.TestCase):
         self.assertEqual(point3, 103.0)
         self.assertEqual(basis3, "mid")
 
+    def test_zone_point_picks_densest_cluster_not_global_mean(self):
+        """取点拟合到不同来源最密集重合价，不被较远的单来源候选拉偏（用户 12-21）。
+
+        上证 12-18 支撑组：缺口 3526/3539(同源) + 摆动低点 3574 + 中枢下沿 3574，
+        全体均值 3553.47，但两渠道精确重合在 3574 → 应取 3574。
+        """
+        g = {"prices": [3526.34, 3539.01, 3574.27, 3574.27],
+             "sources": ["gap", "gap", "swing_low", "pivot_zd"]}
+        point, basis = engine.zone_point(g, 3530.0, 3570.0, tolerance=7.0)
+        self.assertEqual(point, 3574.27)          # 密度峰值，非全体均值 3553.47
+        self.assertEqual(basis, "resonance")
+        # 默认容差 0（仅精确同价）：仍取 3574（两来源精确同价）
+        self.assertEqual(engine.zone_point(g, 3530.0, 3570.0)[0], 3574.27)
+        # 无重合（每个价单来源、来源各异）→ 退回全体均值
+        g2 = {"prices": [100.0, 110.0], "sources": ["gap", "ma20"]}
+        self.assertEqual(engine.zone_point(g2, 95.0, 115.0, tolerance=2.0)[0], 105.0)
+
     def test_key_level_zones_have_point_and_basis(self):
         cfg = engine.load_config({})
         out = engine.key_levels(_uptrend(300), cfg)
