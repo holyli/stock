@@ -445,6 +445,37 @@ def short_count(d: pd.DataFrame, breadth: dict | None, cfg: dict) -> dict:
 
 # ---------------------------------------------------------------- 8. 关键点位
 
+def merge_by_side(cands: list[dict], merge_thr: float, close: float) -> list[dict]:
+    """合并相邻候选（价差 < merge_thr），但严格按现价分侧后再合并。
+
+    修复跨现价吞并：若不分组，收盘下方的密集候选会与上方候选因间距<阈值被连成
+    一条链，滚动平均把组心逐次抬高到现价上方，整组被判为压力、支撑侧一组不剩
+    （恒生指数 2026-12-18 实测：下方 21714/21928 被吞，support=None）。
+    分侧后同侧均值必仍在同侧，支撑/压力各自成组。
+
+    :param cands: [{"price":float,"source":str,"hits":int,"vol":bool}, ...]
+    :param merge_thr: 合并阈值（价格单位，= key_level_merge_atr × ATR）
+    :param close: 现价（分侧基准）
+    :return: 合并后的组列表，每组含 sources/hits/vol/price
+    """
+    def _one_side(items: list[dict]) -> list[dict]:
+        out: list[dict] = []
+        for cd in sorted(items, key=lambda x: x["price"]):
+            if out and abs(cd["price"] - out[-1]["price"]) < merge_thr:
+                m = out[-1]
+                m["sources"].append(cd["source"])
+                m["hits"] += cd["hits"]
+                m["vol"] = m["vol"] or cd["vol"]
+                m["price"] = (m["price"] + cd["price"]) / 2.0
+            else:
+                out.append({**cd, "sources": [cd["source"]]})
+        return out
+
+    below = _one_side([cd for cd in cands if cd["price"] <= close])
+    above = _one_side([cd for cd in cands if cd["price"] > close])
+    return below + above
+
+
 def key_levels(df: pd.DataFrame, cfg: dict, weekly: pd.DataFrame | None = None) -> dict:
     """核心压力区/支撑区/结构防守区（方案 8.x）。
 
@@ -494,18 +525,9 @@ def key_levels(df: pd.DataFrame, cfg: dict, weekly: pd.DataFrame | None = None) 
         add(float(wd["high"].tail(60).max()), "weekly_high")
         add(float(wd["low"].tail(60).min()), "weekly_low")
 
-    # 合并相邻（<1×ATR）
-    cands.sort(key=lambda x: x["price"])
-    merged: list[dict] = []
-    for cd in cands:
-        if merged and abs(cd["price"] - merged[-1]["price"]) < float(cfg["key_level_merge_atr"]) * atr:
-            m = merged[-1]
-            m["sources"].append(cd["source"])
-            m["hits"] += cd["hits"]
-            m["vol"] = m["vol"] or cd["vol"]
-            m["price"] = (m["price"] + cd["price"]) / 2.0
-        else:
-            merged.append({**cd, "sources": [cd["source"]]})
+    # 合并相邻（<1×ATR），按现价分侧杜绝跨现价吞并（详见 merge_by_side 说明）
+    merge_thr = float(cfg["key_level_merge_atr"]) * atr
+    merged = merge_by_side(cands, merge_thr, c)
 
     # 质量过滤：≥2 项条件（多源 or (测试≥2/放量) or 重要来源）
     def qualify(cd: dict) -> bool:

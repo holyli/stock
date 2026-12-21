@@ -185,6 +185,43 @@ class KeyLevelTests(unittest.TestCase):
         out = engine.key_levels(pd.DataFrame(), engine.load_config({}))
         self.assertIn("info", out)
 
+    def test_merge_by_side_keeps_below_and_above_separate(self):
+        """回归：现价下方密集候选不得被上方候选跨价吞并（恒指12-18缺陷）。
+
+        复现场景：下方 21714/21928/21929，上方 22167~22348，merge_thr=350，
+        全部相邻间距<350。旧逻辑会连成一条链、滚动平均抬高组心到现价上方导致
+        支撑侧为空；新逻辑分侧后下组心必<=现价、上组心必>现价。
+        """
+        close = 22006.64
+        thr = 348.87
+        cands = [
+            {"price": 21714.37, "source": "swing_low", "hits": 1, "vol": False},
+            {"price": 21928.18, "source": "gap", "hits": 1, "vol": False},
+            {"price": 21929.93, "source": "gap", "hits": 1, "vol": False},
+            {"price": 22167.57, "source": "gap", "hits": 1, "vol": False},
+            {"price": 22348.07, "source": "ma20", "hits": 1, "vol": False},
+        ]
+        merged = engine.merge_by_side(cands, thr, close)
+        below = [g for g in merged if g["price"] <= close]
+        above = [g for g in merged if g["price"] > close]
+        # 两侧各自成组，且合并后组心都不越过现价
+        self.assertEqual(len(below), 1, "下方候选应合并为 1 组")
+        self.assertEqual(len(above), 1, "上方候选应合并为 1 组")
+        self.assertLess(below[0]["price"], close)
+        self.assertGreater(above[0]["price"], close)
+        # 下方组心仍在下方（旧逻辑会被抬高到 22000+）
+        self.assertLess(below[0]["price"], 21900)
+
+    def test_merge_by_side_all_below_or_all_above(self):
+        """全部在现价一侧时，另一侧为空，不产生伪组。"""
+        cands = [
+            {"price": 100.0, "source": "gap", "hits": 1, "vol": False},
+            {"price": 101.0, "source": "gap", "hits": 1, "vol": False},
+        ]
+        merged = engine.merge_by_side(cands, 5.0, 105.0)
+        self.assertTrue(all(g["price"] <= 105.0 for g in merged))
+        self.assertEqual(len(merged), 1)
+
 
 class EnvironmentTests(unittest.TestCase):
     def test_all_bullish_is_strong(self):
