@@ -215,6 +215,42 @@ class KeyLevelTests(unittest.TestCase):
         # 下方组心仍在下方（旧逻辑会被抬高到 22000+）
         self.assertLess(below[0]["price"], 21900)
 
+    def test_zone_point_resonance_uses_raw_mean(self):
+        """多来源共振 → 用原始价算术均值；单来源 → 用区间中值。"""
+        # 共振：两个不同来源
+        g = {"price": 102.0, "sources": ["ma20", "gap"], "prices": [100.0, 105.0]}
+        point, basis = engine.zone_point(g, 99.0, 105.0)
+        self.assertEqual(point, 102.5)          # (100+105)/2，非区间中值 102.0
+        self.assertEqual(basis, "resonance")
+        # 单来源：退回区间中值
+        g2 = {"price": 102.0, "sources": ["gap"], "prices": [100.0, 105.0]}
+        point2, basis2 = engine.zone_point(g2, 99.0, 105.0)
+        self.assertEqual(point2, 102.0)
+        self.assertEqual(basis2, "mid")
+        # 无原始价：退回中值
+        point3, basis3 = engine.zone_point({"sources": []}, 100.0, 106.0)
+        self.assertEqual(point3, 103.0)
+        self.assertEqual(basis3, "mid")
+
+    def test_key_level_zones_have_point_and_basis(self):
+        cfg = engine.load_config({})
+        out = engine.key_levels(_uptrend(300), cfg)
+        for key in ("pressure", "support"):
+            z = out.get(key)
+            if z:
+                self.assertIn("point", z)
+                self.assertIn(z["basis"], ("resonance", "mid"))
+                self.assertLessEqual(z["lower"], z["point"])
+                self.assertGreaterEqual(z["upper"], z["point"])
+
+    def test_merge_by_side_keeps_raw_prices(self):
+        cands = [
+            {"price": 100.0, "source": "ma20", "hits": 1, "vol": False},
+            {"price": 101.0, "source": "gap", "hits": 1, "vol": False},
+        ]
+        merged = engine.merge_by_side(cands, 5.0, 105.0)
+        self.assertEqual(merged[0]["prices"], [100.0, 101.0])
+
     def test_merge_by_side_all_below_or_all_above(self):
         """全部在现价一侧时，另一侧为空，不产生伪组。"""
         cands = [
@@ -306,8 +342,11 @@ class RenderTests(unittest.TestCase):
                 {"name": "上证指数", "close": 3600.0, "pct_chg": 0.5,
                  "mid": "中期多头", "phase": "多头延续", "short_score": 6,
                  "short_env": "短线偏强或修复",
-                 "breadth_flag": "OK", "pressure": {"lower": 3700, "upper": 3750},
-                 "support": {"lower": 3500, "upper": 3550}},
+                 "breadth_flag": "OK",
+                 "pressure": {"lower": 3700, "upper": 3750, "point": 3725.0,
+                              "basis": "resonance", "distance_pct": 3.47},
+                 "support": {"lower": 3500, "upper": 3550, "point": 3525.0,
+                             "basis": "mid", "distance_pct": 2.08}},
                 {"name": "恒生指数", "close": 22000.0, "pct_chg": -0.3,
                  "mid": "中期空头", "phase": "空头衰减", "short_score": 2,
                  "short_env": "短线弱势确认",
@@ -324,7 +363,10 @@ class RenderTests(unittest.TestCase):
                 html = r.board_block()
                 self.assertIn("收盘市场总结", html)
                 self.assertIn("上证指数", html)
-                self.assertIn("3700~3750", html)
+                # 关键点位：具体点位 + 距离百分比，不再显示区间
+                self.assertIn("3,725.00", html)
+                self.assertIn("（距离: 3.47%）", html)
+                self.assertNotIn("3700~3750", html)
                 self.assertIn("短线方向", html)
                 self.assertIn("短线偏强或修复", html)
                 # 短线数列已去除（与短线方向重复），仅 7 列
@@ -386,10 +428,30 @@ class RenderTests(unittest.TestCase):
             finally:
                 r.SNAPSHOT_DIR = orig
 
+    def test_zone_falls_back_to_mid_for_legacy_snapshot(self):
+        """旧快照只有 lower/upper：点位取中值，距离用 close 现场算。"""
+        from domains.market_trend import render
+        z = {"lower": 3500, "upper": 3550, "_close": 3600}
+        txt = render._zone(z)
+        self.assertIn("3,525.00", txt)
+        self.assertIn("（距离: 2.08%）", txt)
+
+    def test_zone_empty_placeholder(self):
+        from domains.market_trend import render
+        self.assertIn("—", render._zone(None))
+
     def test_api_exports_day_line(self):
         from domains.market_trend.api import day_line, DAY_STYLE
         self.assertTrue(callable(day_line))
         self.assertIn(".mt-block", DAY_STYLE)
+
+    def test_with_distance_computes_pct(self):
+        from domains.market_trend.runner import _with_distance
+        z = {"lower": 100, "upper": 110, "point": 108.0, "basis": "resonance"}
+        out = _with_distance(z, 100.0)
+        self.assertEqual(out["distance_pct"], 8.0)
+        self.assertEqual(out["point"], 108.0)   # 不改原点位
+        self.assertIsNone(_with_distance(None, 100.0))
 
 
 class SameDayDataTests(unittest.TestCase):

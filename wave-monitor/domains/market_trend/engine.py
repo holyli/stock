@@ -445,6 +445,22 @@ def short_count(d: pd.DataFrame, breadth: dict | None, cfg: dict) -> dict:
 
 # ---------------------------------------------------------------- 8. 关键点位
 
+def zone_point(group: dict, lower: float, upper: float) -> tuple[float, str]:
+    """从合并组取一个代表点位：多来源共振取原始价均值，否则取区间中值。
+
+    共振定义：同一组内 >=2 个不同来源（均线/缺口/摆动点/中枢/成交平台/周线高低）
+    指向同一价位带。此时用组内所有原始候选价的算术均值，比区间中值更聚焦真实汇聚点。
+    单来源或无可分辨原始价时退回区间中值。
+
+    :return: (点位, 依据) —— 依据为 "resonance" 或 "mid"
+    """
+    prices = group.get("prices") or []
+    sources = set(group.get("sources") or [])
+    if len(sources) >= 2 and prices:
+        return round(sum(float(x) for x in prices) / len(prices), 2), "resonance"
+    return round((lower + upper) / 2, 2), "mid"
+
+
 def merge_by_side(cands: list[dict], merge_thr: float, close: float) -> list[dict]:
     """合并相邻候选（价差 < merge_thr），但严格按现价分侧后再合并。
 
@@ -466,9 +482,10 @@ def merge_by_side(cands: list[dict], merge_thr: float, close: float) -> list[dic
                 m["sources"].append(cd["source"])
                 m["hits"] += cd["hits"]
                 m["vol"] = m["vol"] or cd["vol"]
+                m["prices"].append(cd["price"])       # 保留原始价，供共振点位求均值
                 m["price"] = (m["price"] + cd["price"]) / 2.0
             else:
-                out.append({**cd, "sources": [cd["source"]]})
+                out.append({**cd, "sources": [cd["source"]], "prices": [float(cd["price"])]})
         return out
 
     below = _one_side([cd for cd in cands if cd["price"] <= close])
@@ -544,10 +561,13 @@ def key_levels(df: pd.DataFrame, cfg: dict, weekly: pd.DataFrame | None = None) 
     def to_zone(items: list[dict]) -> dict | None:
         if not items:
             return None
-        p = items[0]["price"]
+        g = items[0]
+        p = g["price"]
         width = min(1.5 * atr, max(0.5 * atr, atr))
-        return {"lower": round(p - width / 2, 2), "upper": round(p + width / 2, 2),
-                "sources": items[0]["sources"]}
+        lower, upper = round(p - width / 2, 2), round(p + width / 2, 2)
+        point, basis = zone_point(g, lower, upper)
+        return {"lower": lower, "upper": upper, "point": point, "basis": basis,
+                "sources": g["sources"]}
 
     pressure = to_zone(pressures)
     support = to_zone(sorted(supports, key=lambda x: -x["price"]))

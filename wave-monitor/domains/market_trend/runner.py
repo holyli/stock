@@ -73,6 +73,8 @@ def build_index_result(code: str, name: str, market: str, benchmark: str,
     short = engine.short_count(d, idx_breadth, cfg)
     levels = engine.key_levels(d, cfg, weekly)
     piv = engine.find_pivot(d, cfg)
+    pressure = _with_distance(levels["pressure"], close)
+    support = _with_distance(levels["support"], close)
 
     res = {
         "code": code, "name": name, "market": market, "benchmark": benchmark,
@@ -86,7 +88,7 @@ def build_index_result(code: str, name: str, market: str, benchmark: str,
         "pivot_state": direc["pivot_state"], "vol_price": direc["vol_price"],
         "short_score": short["score"], "short_env": short["env"],
         "short_note": short["note"], "breadth_flag": short["breadth_flag"],
-        "pressure": levels["pressure"], "support": levels["support"],
+        "pressure": pressure, "support": support,
         "defense": levels["defense"], "pivot": piv,
         "switch": engine.switch_conditions(direc),
     }
@@ -98,6 +100,17 @@ def _r(v) -> float | None:
         return None if pd.isna(v) else round(float(v), 2)
     except (TypeError, ValueError):
         return None
+
+
+def _with_distance(zone: dict | None, close: float) -> dict | None:
+    """给关键位区间补上代表点位与「现价距该点」百分比（纯展示字段）。"""
+    if not zone:
+        return zone
+    out = dict(zone)
+    point = out.get("point")
+    out["distance_pct"] = (round(abs(point - close) / close * 100, 2)
+                           if point is not None and close else None)
+    return out
 
 
 def _slice_to_day(frames: dict[str, pd.DataFrame], trade_date: str | None) -> dict[str, pd.DataFrame]:

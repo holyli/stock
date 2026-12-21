@@ -80,9 +80,31 @@ def _esc(s) -> str:
 
 
 def _zone(z: dict | None) -> str:
+    """显示一个代表点位（共振价/区间中值）+ 现价到该点的距离百分比。
+
+    新快照：point 由引擎算好、distance_pct 由 runner 算好；旧快照缺字段时
+    用区间中值与 close 现场兜底，保证历史快照也能正常渲染。
+    """
     if not z:
         return '<span class="dim">—</span>'
-    return f'{z["lower"]:.0f}~{z["upper"]:.0f}'
+    point = z.get("point")
+    if point is None:
+        lo, up = z.get("lower"), z.get("upper")
+        if lo is None or up is None:
+            return '<span class="dim">—</span>'
+        point = (lo + up) / 2
+    head = f'{point:,.2f}'
+    dist = z.get("distance_pct")
+    if dist is None:
+        close = z.get("_close")
+        if close:
+            try:
+                dist = round(abs(point - float(close)) / float(close) * 100, 2)
+            except (TypeError, ValueError, ZeroDivisionError):
+                dist = None
+    if dist is None:
+        return head
+    return f'{head} （距离: {dist:.2f}%）'
 
 
 def _dir_tag(mid: str, phase: str) -> str:
@@ -121,6 +143,13 @@ def _rows_html(data: dict) -> str:
         short_html = _short_dir_tag(r.get("short_env", "NA"))
         if r.get("breadth_flag") == "N/A":
             short_html += '<span class="ptag">宽度N/A</span>'
+
+        def _z(z):
+            # 旧快照无 distance_pct 时把 close 带进去现场兜底
+            if z and z.get("distance_pct") is None and close:
+                z = {**z, "_close": close}
+            return _zone(z)
+
         rows.append(
             '<tr>'
             f'<td class="nm">{_esc(r.get("name", r.get("code")))}</td>'
@@ -128,8 +157,8 @@ def _rows_html(data: dict) -> str:
             f'<td class="num">{pct_txt}</td>'
             f'<td>{_dir_tag(r.get("mid", "NA"), r.get("phase", ""))}</td>'
             f'<td>{short_html}</td>'
-            f'<td class="num">{_zone(r.get("pressure"))}</td>'
-            f'<td class="num">{_zone(r.get("support"))}</td>'
+            f'<td class="num">{_z(r.get("pressure"))}</td>'
+            f'<td class="num">{_z(r.get("support"))}</td>'
             f'</tr>')
     return "".join(rows)
 
