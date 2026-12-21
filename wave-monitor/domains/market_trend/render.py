@@ -34,7 +34,7 @@ def load_day(day: str) -> dict | None:
 _THEAD = (
     '<tr><th>指数</th><th class="num">收盘</th><th class="num">涨跌</th>'
     '<th>中线方向 · 阶段</th><th>短线方向</th>'
-    '<th class="num">核心压力区</th><th class="num">核心支撑区</th></tr>')
+    '<th class="num">核心压力</th><th class="num">核心支撑</th></tr>')
 
 
 def day_line(day: str) -> str:
@@ -69,8 +69,9 @@ DAY_STYLE = """
 .mt-block{margin:10px 16px;padding:8px 10px;background:#fbfcfe;border:1px solid #eef1f5;border-radius:8px}
 .mt-block .mt-cap{font-size:12.5px;color:#4b5563;font-weight:600;margin-bottom:5px}
 .mt-block .mt-cap b{color:#1a1d21}
-.mt-block .trend-tbl{font-size:12px;background:transparent}
-.mt-block .trend-tbl th{padding:5px 8px;background:transparent}
+/* 每格一行：紧凑内边距 + 不折行；列宽按内容自适应，窄屏由外层 overflow-x:auto 横向滚动兜底 */
+.mt-block .trend-tbl{font-size:12px;background:transparent;width:max-content;min-width:100%;table-layout:auto}
+.mt-block .trend-tbl th,.mt-block .trend-tbl td{padding:5px 8px;background:transparent;white-space:nowrap}
 """
 
 
@@ -195,6 +196,7 @@ def board_block() -> str:
 
 
 STYLE = """
+.trend-tbl td,.trend-tbl th{padding:5px 8px;white-space:nowrap}
 .trend-tbl td.num,.trend-tbl th.num{text-align:right;font-variant-numeric:tabular-nums}
 .trend-foot{padding:9px 16px;border-top:1px solid #f2f3f5;font-size:12.5px;color:#6b7280}
 .trend-foot b{color:#1a1d21}

@@ -389,6 +389,11 @@ class RenderTests(unittest.TestCase):
                 self.assertNotIn("3,725.00", html)
                 self.assertIn("短线方向", html)
                 self.assertIn("短线偏强或修复", html)
+                # 表头：核心压力/核心支撑（不带「区」字）
+                self.assertIn("核心压力", html)
+                self.assertIn("核心支撑", html)
+                self.assertNotIn("核心压力区", html)
+                self.assertNotIn("核心支撑区", html)
                 # 短线数列已去除（与短线方向重复），仅 7 列
                 self.assertNotIn("短线数", html)
                 self.assertEqual(html.count("<th>") + html.count("<th class"), 7)
@@ -464,6 +469,14 @@ class RenderTests(unittest.TestCase):
         from domains.market_trend.api import day_line, DAY_STYLE
         self.assertTrue(callable(day_line))
         self.assertIn(".mt-block", DAY_STYLE)
+
+    def test_day_style_no_wrap_and_compact_padding(self):
+        """收盘市场总结单元格不折行、内边距收紧，避免不必要折行。"""
+        from domains.market_trend import render
+        self.assertIn("white-space:nowrap", render.DAY_STYLE)
+        self.assertIn("width:max-content", render.DAY_STYLE)
+        self.assertIn("padding:5px 8px", render.DAY_STYLE)
+        self.assertIn("white-space:nowrap", render.STYLE)
 
     def test_with_distance_computes_pct(self):
         from domains.market_trend.runner import _with_distance
