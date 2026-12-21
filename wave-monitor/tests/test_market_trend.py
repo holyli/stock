@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import tempfile
 import unittest
 from datetime import date, datetime, timedelta
@@ -15,7 +16,9 @@ import numpy as np
 import pandas as pd
 
 from domains.market_trend import engine
-from domains.market_trend.source import IndexCache, _last_week_close_date, _parse_kline
+from domains.market_trend.source import (IndexCache, _last_week_close_date, _parse_kline,
+                                         _load_breadth_cache, _save_breadth_cache,
+                                         fetch_breadth)
 
 
 def _ohlc(closes: list[float], highs=None, lows=None, amount=1000.0) -> pd.DataFrame:
@@ -387,6 +390,95 @@ class RenderTests(unittest.TestCase):
         from domains.market_trend.api import day_line, DAY_STYLE
         self.assertTrue(callable(day_line))
         self.assertIn(".mt-block", DAY_STYLE)
+
+
+class SameDayDataTests(unittest.TestCase):
+    """每天的结论只用当天数据：宽度按日落盘 + K 线按日截断（2026-12-21）。"""
+
+    def _df(self, days):
+        return pd.DataFrame({
+            "time": pd.to_datetime(days),
+            "close": [10.0 + i for i in range(len(days))],
+        })
+
+    def test_slice_to_day_caps_each_frame(self):
+        from domains.market_trend.runner import _slice_to_day
+        frames = {
+            "sh000001": self._df(["2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19"]),
+            "hkHSI": self._df(["2026-12-17", "2026-12-18", "2026-12-19"]),
+        }
+        out = _slice_to_day(frames, "2026-12-18")
+        self.assertEqual(str(out["sh000001"]["time"].iloc[-1])[:10], "2026-12-18")
+        self.assertEqual(str(out["hkHSI"]["time"].iloc[-1])[:10], "2026-12-18")
+        self.assertEqual(len(out["sh000001"]), 3)
+
+    def test_slice_to_day_future_yields_empty(self):
+        from domains.market_trend.runner import _slice_to_day
+        frames = {"sh000001": self._df(["2026-12-16", "2026-12-17"])}
+        out = _slice_to_day(frames, "2026-12-01")
+        self.assertTrue(out["sh000001"].empty)
+
+    def test_slice_to_day_none_passthrough(self):
+        from domains.market_trend.runner import _slice_to_day
+        frames = {"sh000001": self._df(["2026-12-16", "2026-12-17"])}
+        out = _slice_to_day(frames, None)
+        self.assertEqual(len(out["sh000001"]), 2)
+
+    def test_breadth_cache_roundtrip_and_isolation(self):
+        from domains.market_trend import source
+        with tempfile.TemporaryDirectory() as td:
+            orig = source.BREADTH_DIR
+            source.BREADTH_DIR = Path(td)
+            try:
+                self.assertEqual(_load_breadth_cache("2026-12-18"), {})
+                _save_breadth_cache("2026-12-18", {"up_ratio": 0.45, "up": 100, "down": 80})
+                self.assertEqual(_load_breadth_cache("2026-12-18")["up_ratio"], 0.45)
+                # 另一交易日互不污染
+                self.assertEqual(_load_breadth_cache("2026-12-17"), {})
+                self.assertEqual((Path(td) / "2026-12-18.json").read_text(encoding="utf-8").count("as_of"), 1)
+            finally:
+                source.BREADTH_DIR = orig
+
+    def test_fetch_breadth_history_reads_cache_without_request(self):
+        """历史复跑只读缓存，且绝不调用 changedist（用 mock 断言不取实时）。"""
+        from domains.market_trend import source
+        with tempfile.TemporaryDirectory() as td:
+            orig = source.BREADTH_DIR
+            source.BREADTH_DIR = Path(td)
+            _save_breadth_cache("2026-12-18", {"up_ratio": 0.42})
+            called = {"n": 0}
+
+            def fake_live(cfg, logger):
+                called["n"] += 1
+                return {"up_ratio": 0.99}
+
+            orig_live = source._fetch_breadth_live
+            source._fetch_breadth_live = fake_live
+            try:
+                data = fetch_breadth({}, logging.getLogger("t"), "2026-12-18")
+                self.assertEqual(data["up_ratio"], 0.42)
+                self.assertEqual(called["n"], 0)
+                # 无缓存日 → 空，不发请求、不用实时冒充
+                self.assertEqual(fetch_breadth({}, logging.getLogger("t"), "2026-01-02"), {})
+                self.assertEqual(called["n"], 0)
+            finally:
+                source._fetch_breadth_live = orig_live
+                source.BREADTH_DIR = orig
+
+    def test_fetch_breadth_live_saves_to_kline_day(self):
+        """正跑时宽度按 K 线实际截止日（save_day）落盘，而非墙上时钟。"""
+        from domains.market_trend import source
+        with tempfile.TemporaryDirectory() as td:
+            orig = source.BREADTH_DIR
+            source.BREADTH_DIR = Path(td)
+            orig_live = source._fetch_breadth_live
+            source._fetch_breadth_live = lambda cfg, logger: {"up_ratio": 0.61}
+            try:
+                fetch_breadth({}, logging.getLogger("t"), save_day="2026-12-18")
+                self.assertEqual(_load_breadth_cache("2026-12-18")["up_ratio"], 0.61)
+            finally:
+                source._fetch_breadth_live = orig_live
+                source.BREADTH_DIR = orig
 
 
 if __name__ == "__main__":

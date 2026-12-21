@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import subprocess
@@ -23,6 +24,7 @@ from domains.common.utils import DAILY_CLOSE, sh_now
 
 PROJECT_DIR = Path(__file__).resolve().parents[2]
 CACHE_DIR = PROJECT_DIR / "data" / "market_trend" / "cache"
+BREADTH_DIR = PROJECT_DIR / "data" / "market_trend" / "breadth"
 WESTOCK = os.path.expanduser("~/.local/bin/westock")
 
 LOOKBACK_DAYS = {"daily": 12, "week": 60}     # 增量回看，覆盖缺口与回调
@@ -231,15 +233,41 @@ def fetch_indices(codes: list[str], period: str, bars: int, cfg: dict,
     return out
 
 
-def fetch_breadth(cfg: dict, logger: logging.Logger, trade_date: str | None = None) -> dict:
-    """A 股市场宽度（changedist）。返回 dict，失败返回空（记 N/A，不中断）。"""
+def _breadth_path(day: str) -> Path:
+    return BREADTH_DIR / f"{day}.json"
+
+
+def _load_breadth_cache(day: str) -> dict:
+    """读某交易日已落盘的宽度；无文件/坏文件返回空（调用方记 N/A）。"""
+    p = _breadth_path(day)
+    if not p.exists():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) and data.get("up_ratio") is not None else {}
+
+
+def _save_breadth_cache(day: str, data: dict) -> None:
+    """把当日收盘宽度落盘，供历史复跑复用；写失败不中断主流程。"""
+    try:
+        BREADTH_DIR.mkdir(parents=True, exist_ok=True)
+        payload = dict(data)
+        payload["as_of"] = day
+        payload["fetched_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+        _breadth_path(day).write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError as exc:  # pragma: no cover - 磁盘异常兜底
+        logging.getLogger(__name__).warning("收盘市场总结 宽度缓存写入失败：%s", exc)
+
+
+def _fetch_breadth_live(cfg: dict, logger: logging.Logger) -> dict:
+    """取当前实时宽度（不传 --date，因为该参数实测无效）。"""
     wcfg = cfg.get("fetch", {}) or {}
     cli = os.path.expanduser(str(wcfg.get("westock_cli", WESTOCK)))
-    args = [cli, "changedist"]
-    if trade_date:
-        args += ["--date", trade_date]
     try:
-        proc = subprocess.run(args, capture_output=True, text=True, timeout=60)
+        proc = subprocess.run([cli, "changedist"], capture_output=True, text=True, timeout=60)
         if proc.returncode != 0:
             return {}
         text = proc.stdout
@@ -261,3 +289,30 @@ def fetch_breadth(cfg: dict, logger: logging.Logger, trade_date: str | None = No
     except Exception as exc:  # noqa: BLE001
         logger.warning("收盘市场总结 A股宽度取数失败，记 N/A：%s", exc)
         return {}
+
+
+def fetch_breadth(cfg: dict, logger: logging.Logger, trade_date: str | None = None,
+                  save_day: str | None = None) -> dict:
+    """A 股宽度，按日隔离——每天的结论只用当天落盘的宽度。
+
+    ★ 2026-12-21 实测：`changedist --date YYYY-MM-DD` 参数无效——
+      带 `--date 2026-12-18` 与不带日期的返回几乎一致（1239/4161 vs 1237/4171），
+      后端忽略该参数始终返回当前实时宽度。历史复跑若用它，等于把今天的实时宽度
+      冒充历史某日结论，污染当日快照。故改为：
+
+      - 正跑（trade_date=None，18:30）：取实时宽度 → 以 save_day（K 线实际截止日，
+        缺省用当天）落盘；
+      - 历史复跑（trade_date 指定）：**只读当日落盘缓存**，无缓存返回空（记 N/A），
+        绝不用实时数据冒充，也不发请求。
+    """
+    if trade_date:
+        cached = _load_breadth_cache(trade_date)
+        if not cached:
+            logger.warning("收盘市场总结 %s：宽度无当日缓存，记 N/A"
+                           "（changedist --date 实测无效，不取实时冒充）", trade_date)
+        return cached
+
+    data = _fetch_breadth_live(cfg, logger)
+    if data:
+        _save_breadth_cache(save_day or sh_now().strftime("%Y-%m-%d"), data)
+    return data

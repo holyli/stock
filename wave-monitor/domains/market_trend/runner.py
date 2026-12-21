@@ -100,6 +100,25 @@ def _r(v) -> float | None:
         return None
 
 
+def _slice_to_day(frames: dict[str, pd.DataFrame], trade_date: str | None) -> dict[str, pd.DataFrame]:
+    """复跑历史某日时把 K 线截到该日（含），保证末行就是目标交易日。
+
+    正跑（trade_date=None）原样返回；指向未来/缓存无覆盖时返回空表走「数据不足」，
+    绝不用最新一根冒充目标日结论。这是「每天的结论必须用当天数据」的核心约束。
+    """
+    if not trade_date:
+        return frames
+    out: dict[str, pd.DataFrame] = {}
+    for code, df in frames.items():
+        if df is None or df.empty or "time" not in df.columns:
+            out[code] = df
+            continue
+        day = pd.to_datetime(df["time"]).dt.strftime("%Y-%m-%d")
+        sub = df.loc[day <= trade_date].reset_index(drop=True)
+        out[code] = sub  # 可能为空 → build_index_result 走「数据不足」
+    return out
+
+
 def run_daily(cfg: dict, logger: logging.Logger, trade_date: str | None = None) -> dict:
     """18:30 日线轮调用：生成四指数当日收盘市场总结结论并落盘。返回结论 dict。"""
     mcfg = engine.load_config(cfg)
@@ -108,7 +127,16 @@ def run_daily(cfg: dict, logger: logging.Logger, trade_date: str | None = None) 
 
     daily = fetch_indices(codes, "daily", int(mcfg["daily_bars"]), cfg, logger)
     weekly = fetch_indices(codes, "week", int(mcfg["weekly_bars"]), cfg, logger)
-    breadth = fetch_breadth(cfg, logger, trade_date)
+    # 每天的结论只用当天数据：复跑历史日时按 trade_date 截断 K 线与宽度
+    daily = _slice_to_day(daily, trade_date)
+    weekly = _slice_to_day(weekly, trade_date)
+    # 正跑时宽度按 K 线实际截止日落盘（而非墙上时钟），避免数据延迟时日期错配
+    save_day = None
+    if not trade_date:
+        ends = [str(df["time"].iloc[-1])[:10] for df in daily.values()
+                if df is not None and not df.empty and "time" in df.columns]
+        save_day = max(ends) if ends else None
+    breadth = fetch_breadth(cfg, logger, trade_date, save_day=save_day)
     if breadth:
         logger.info("收盘市场总结 A股宽度：上涨 %d / 下跌 %d，上涨占比 %.0f%%",
                     breadth.get("up", 0), breadth.get("down", 0),
