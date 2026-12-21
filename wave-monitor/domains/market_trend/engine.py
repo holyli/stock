@@ -445,6 +445,25 @@ def short_count(d: pd.DataFrame, breadth: dict | None, cfg: dict) -> dict:
 
 # ---------------------------------------------------------------- 8. 关键点位
 
+def zone_strength(group: dict) -> tuple[str, int]:
+    """关键位强度三档（强/中等/一般），纯规则，基于方案 8.x 的三类质量信号。
+
+    计分 = 不同来源数(1→1, 2→2, ≥3→3) + 含重要来源(1) + 测试≥2次或放量(1)。
+    重要来源 = 中枢边界/缺口/成交平台/周线高低（与方案质量过滤的 strong 一致）。
+    ≥4 → 强；==3 → 中等；≤2 → 一般。
+    """
+    important = {"pivot_zg", "pivot_zd", "gap", "volume_profile",
+                 "weekly_high", "weekly_low"}
+    sources = set(group.get("sources") or [])
+    score = min(max(len(sources), 1), 3)
+    if sources & important:
+        score += 1
+    if group.get("hits", 1) >= 2 or group.get("vol"):
+        score += 1
+    level = "强" if score >= 4 else ("中等" if score == 3 else "一般")
+    return level, score
+
+
 def zone_point(group: dict, lower: float, upper: float) -> tuple[float, str]:
     """从合并组取一个代表点位：多来源共振取原始价均值，否则取区间中值。
 
@@ -566,7 +585,9 @@ def key_levels(df: pd.DataFrame, cfg: dict, weekly: pd.DataFrame | None = None) 
         width = min(1.5 * atr, max(0.5 * atr, atr))
         lower, upper = round(p - width / 2, 2), round(p + width / 2, 2)
         point, basis = zone_point(g, lower, upper)
+        strength, score = zone_strength(g)
         return {"lower": lower, "upper": upper, "point": point, "basis": basis,
+                "strength": strength, "strength_score": score,
                 "sources": g["sources"]}
 
     pressure = to_zone(pressures)

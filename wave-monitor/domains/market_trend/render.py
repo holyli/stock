@@ -93,7 +93,8 @@ def _zone(z: dict | None) -> str:
         if lo is None or up is None:
             return '<span class="dim">—</span>'
         point = (lo + up) / 2
-    head = f'{point:,.2f}'
+    head = f'{point:,.0f}'
+    strength = z.get("strength") or "一般"   # 旧快照缺强度字段兜底
     dist = z.get("distance_pct")
     if dist is None:
         close = z.get("_close")
@@ -103,8 +104,8 @@ def _zone(z: dict | None) -> str:
             except (TypeError, ValueError, ZeroDivisionError):
                 dist = None
     if dist is None:
-        return head
-    return f'{head} （距离: {dist:.2f}%）'
+        return f'{head} （{strength}）'
+    return f'{head} （{strength}， 距离: {dist:.2f}%）'
 
 
 def _dir_tag(mid: str, phase: str) -> str:

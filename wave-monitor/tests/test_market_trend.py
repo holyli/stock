@@ -240,8 +240,27 @@ class KeyLevelTests(unittest.TestCase):
             if z:
                 self.assertIn("point", z)
                 self.assertIn(z["basis"], ("resonance", "mid"))
+                self.assertIn(z["strength"], ("强", "中等", "一般"))
                 self.assertLessEqual(z["lower"], z["point"])
                 self.assertGreaterEqual(z["upper"], z["point"])
+
+    def test_zone_strength_three_tiers(self):
+        """强度分档：≥4强 / =3中等 / ≤2一般。"""
+        # 3来源(3)+重要(1)+测试(1)=5 → 强
+        self.assertEqual(engine.zone_strength(
+            {"sources": ["gap", "ma20", "swing_low"], "hits": 2, "vol": False})[0], "强")
+        # 2来源(2)+重要(1)=3 → 中等
+        self.assertEqual(engine.zone_strength(
+            {"sources": ["gap", "ma20"], "hits": 1, "vol": False})[0], "中等")
+        # 单来源(1)+重要(1)=2 → 一般
+        self.assertEqual(engine.zone_strength(
+            {"sources": ["gap"], "hits": 1, "vol": False})[0], "一般")
+        # 单来源非重要+放量 = 1+0+1=2 → 一般
+        self.assertEqual(engine.zone_strength(
+            {"sources": ["ma20"], "hits": 1, "vol": True})[0], "一般")
+        # 2来源(2)+重要(1)+放量(1)=4 → 强
+        self.assertEqual(engine.zone_strength(
+            {"sources": ["gap", "ma60"], "hits": 1, "vol": True})[0], "强")
 
     def test_merge_by_side_keeps_raw_prices(self):
         cands = [
@@ -344,9 +363,9 @@ class RenderTests(unittest.TestCase):
                  "short_env": "短线偏强或修复",
                  "breadth_flag": "OK",
                  "pressure": {"lower": 3700, "upper": 3750, "point": 3725.0,
-                              "basis": "resonance", "distance_pct": 3.47},
+                              "basis": "resonance", "strength": "强", "distance_pct": 3.47},
                  "support": {"lower": 3500, "upper": 3550, "point": 3525.0,
-                             "basis": "mid", "distance_pct": 2.08}},
+                             "basis": "mid", "strength": "中等", "distance_pct": 2.08}},
                 {"name": "恒生指数", "close": 22000.0, "pct_chg": -0.3,
                  "mid": "中期空头", "phase": "空头衰减", "short_score": 2,
                  "short_env": "短线弱势确认",
@@ -363,10 +382,11 @@ class RenderTests(unittest.TestCase):
                 html = r.board_block()
                 self.assertIn("收盘市场总结", html)
                 self.assertIn("上证指数", html)
-                # 关键点位：具体点位 + 距离百分比，不再显示区间
-                self.assertIn("3,725.00", html)
-                self.assertIn("（距离: 3.47%）", html)
+                # 关键点位：点位(取整) + 强度 + 距离，不再显示区间/小数
+                self.assertIn("3,725 （强， 距离: 3.47%）", html)
+                self.assertIn("3,525 （中等， 距离: 2.08%）", html)
                 self.assertNotIn("3700~3750", html)
+                self.assertNotIn("3,725.00", html)
                 self.assertIn("短线方向", html)
                 self.assertIn("短线偏强或修复", html)
                 # 短线数列已去除（与短线方向重复），仅 7 列
@@ -429,12 +449,12 @@ class RenderTests(unittest.TestCase):
                 r.SNAPSHOT_DIR = orig
 
     def test_zone_falls_back_to_mid_for_legacy_snapshot(self):
-        """旧快照只有 lower/upper：点位取中值，距离用 close 现场算。"""
+        """旧快照只有 lower/upper：点位取中值，距离用 close 现场算，强度兜底一般。"""
         from domains.market_trend import render
         z = {"lower": 3500, "upper": 3550, "_close": 3600}
         txt = render._zone(z)
-        self.assertIn("3,525.00", txt)
-        self.assertIn("（距离: 2.08%）", txt)
+        self.assertIn("3,525", txt)
+        self.assertIn("（一般， 距离: 2.08%）", txt)
 
     def test_zone_empty_placeholder(self):
         from domains.market_trend import render
