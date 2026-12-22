@@ -66,7 +66,7 @@ class ConfigDomainTests(unittest.TestCase):
         self.assertEqual(sym["mode"], "observe")
         self.assertEqual(sym["name"], "宁德时代")
         self.assertEqual(sym["period"], "m60")
-        self.assertEqual(len(cfg["symbols"]), 31)
+        self.assertEqual(len(cfg["symbols"]), 32)
 
     def test_symbol_other_fields_rejected(self):
         with self.assertRaises(ValueError):

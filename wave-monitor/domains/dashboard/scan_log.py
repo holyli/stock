@@ -19,7 +19,7 @@ from domains.common.utils import sh_now, trading_day_status
 PROJECT_DIR = Path(__file__).resolve().parents[2]  # 项目根（utils 在 domains/common/ 下）
 HISTORY = PROJECT_DIR / "logs" / "scan_history.jsonl"
 # 看板「设置」按钮跳转地址；cloudflared 固定域名确定后改这一处即可（2026-12-12）
-SETTINGS_URL = "https://horn-duties-step-shadows.trycloudflare.com"
+SETTINGS_URL = "https://essential-communities-manner-bunny.trycloudflare.com"
 BOARD = PROJECT_DIR / "output" / "扫描看板.html"
 KEEP_DAYS = 30         # 看板最多展示最近 30 天（约一个月）有数据的记录
 MAX_LINES = 800        # JSONL 超过这个行数时截断重写，避免无限增长
@@ -38,6 +38,20 @@ _ORIGIN: dict[tuple[str, str], str] = {}
 # 买卖点要显示真实成交价/时间、挂单价/挂出时间，而不是 scan_history 的推送状态）。
 _ORDER_BY_IDEM: dict[str, dict] = {}
 
+# 风控卖点来源 → 看板中文标签（2026-12-22 用户要求：非 MA7 穿越卖点标出具体 R 规则）
+_RISK_SOURCE_LABEL = {
+    "trail": "R4高点回撤/单日跌幅",
+    "stop": "R2累计亏损",
+    "time_exit": "R3时间退出",
+    "preclose": "R1收盘前亏损",
+    "ma7_confirm": "MA7确认下穿",
+}
+
+
+def _risk_label(source: str) -> str:
+    """风控 source 转看板标签；未知来源返回空串（不显示）。"""
+    return _RISK_SOURCE_LABEL.get(str(source or ""), "")
+
 
 def _load_origin() -> None:
     _ORIGIN.clear()
@@ -52,23 +66,30 @@ def _load_origin() -> None:
                 _ORDER_BY_IDEM[o.idem_key] = {
                     "status": o.status.value,
                     "side": o.side.value,
+                    "symbol": o.symbol,
                     "filled_price": o.filled_price,
                     "filled_at": o.filled_at,
                     "limit_price": o.limit_price,
                     "created_at": o.created_at,
                     "qty": o.filled_qty or o.qty,
+                    "order_qty": o.qty,
+                    "idem_key": o.idem_key,
+                    "risk_source": getattr(o, "risk_source", ""),
                 }
     except Exception:  # noqa: BLE001 - 溯源失败只影响角标，不影响看板
         pass
 
 
-def _signal_status_text(h: dict) -> str:
+def _signal_status_text(h: dict, day: str | None = None) -> str:
     """买卖点 tag 后的状态文案：优先账本真实成交/挂单，其次 scan 推送状态。
 
     返回形如：
     - 已成交：'成交 @55.08 14:09成'
     - 挂单中：'挂单中 @0.44 14:09挂出'
     - 其余（无持仓/撤单/未挂单）：沿用原 _signal_state 口径。
+    day: 当前展示日（该轮所在交易日）。订单成交日 != day（跨日成交，如 15:00
+    挂单→次日 09:35 成交）时，当天不显示成交——若当天确有挂单则显示挂单中，
+    否则只显示信号本身；成交信息归成交日展示（2026-12-22 用户确认）。
     """
     symbol = str(h.get("code") or "")
     period = str(h.get("period") or "")
@@ -78,20 +99,33 @@ def _signal_status_text(h: dict) -> str:
     o = _ORDER_BY_IDEM.get(idem)
     if o:
         stt = str(o.get("status") or "")
+        created_at = str(o.get("created_at") or "")
         if stt == "FILLED" and float(o.get("filled_price") or 0) > 0:
-            at = str(o.get("filled_at") or "")[11:16]
+            filled_at = str(o.get("filled_at") or "")
+            if day and filled_at[:10] and filled_at[:10] != day:
+                # 跨日成交：成交信息只归成交日
+                if created_at[:10] == day:
+                    at = created_at[11:16]
+                    return (f"挂单中 @{float(o.get('limit_price') or 0):.2f}"
+                            f" {at}挂出")
+                return ""
+            at = filled_at[11:16]
             return f"成交 @{o['filled_price']:.2f} {at}成"
         if stt in ("SUBMITTED", "PARTIAL"):
-            at = str(o.get("created_at") or "")[11:16]
+            at = created_at[11:16]
             return f"挂单中 @{o['limit_price']:.2f} {at}挂出"
         if stt in ("CANCELLED", "REJECTED"):
+            # 当日挂单未触及限价、收盘撤单 → 明确标「当日未成交」；
+            # 跨日的历史撤单残留沿用「未成交」（2026-12-22 用户要求）
+            if day and created_at[:10] == day:
+                return "当日未成交"
             return "未成交"
     # 兜底：沿用 scan_history 的推送状态口径
     st = str(h.get("status") or "")
-    # 2026-12-10 新口径：收盘轮 m60 买点（15:00/港股16:00收线）实盘 16:45 轮
-    # 才扫到、已过下单时段、次日又不补 m60 买点 → 不成交。账本无订单，需在此标注。
+    # 收盘后出的信号（无真实挂单）：只显示信号本身，不显示挂单中/已成交信息
+    # （2026-12-22 用户确认；原为「不成交·收盘轮」）。
     if st.startswith("收盘轮买点"):
-        return "不成交·收盘轮"
+        return ""
     # 次日补单未触及限价：卖单仍挂单中（m60 卖点次日补、买点不补）。账本无成交单，
     # 看板需显式标注，避免信号后空白让人误以为漏处理。
     if st.startswith("挂单中·次日补单未成交"):
@@ -101,13 +135,16 @@ def _signal_status_text(h: dict) -> str:
     if st.startswith("T+1限制，部分挂单"):
         return "挂单中"
     if st.startswith("收盘撤单"):
-        return "收盘撤单"
+        return "当日未成交"
     if st.startswith(("买入成交", "卖出成交")):
         return "已成"
     # 风控退出卖单：账本幂等键是 symbol|RISK|date，按信号键查不到；
     # 这里显式标注，避免风控成交在看板上显示为空白（2026-12-10 重放补齐风控）。
     if st.startswith("风控卖出"):
-        return "已成·风控"
+        # 2026-12-22：重放的 status 形如「风控卖出·trail」，标出具体 R 规则
+        tail = st.split("·", 1)[1].strip() if "·" in st else ""
+        rlabel = _risk_label(tail)
+        return f"已成·风控·{rlabel}" if rlabel else "已成·风控"
     # 有信号但账本无对应订单：说明当时未执行，标注清楚并附上执行引擎给出的原因
     # （无持仓 / 全部被 T+1 冻结 / 待次日补单等），避免只显示笼统的「未挂单」。
     note = str(h.get("trade_note") or "").strip()
@@ -116,7 +153,7 @@ def _signal_status_text(h: dict) -> str:
     return ""
 
 
-def _ledger_fills_by_date() -> dict[str, list[dict]]:
+def _ledger_fills_by_date(names: dict[str, str] | None = None) -> dict[str, list[dict]]:
     """从账本订单流重放，按成交日期构造 fills 事件（2026-12-09 用户要求）。
 
     目的：补挂/风控/手动等不经 scan_history 的成交，也能在看板「逐轮事件」
@@ -138,20 +175,29 @@ def _ledger_fills_by_date() -> dict[str, list[dict]]:
             filled.append(o)
     filled.sort(key=lambda o: (str(o.filled_at), str(o.created_at)))
 
-    names = _name_map()
+    names = names or _name_map()
     # 重放持仓：{symbol: [qty, cost_total]}
     pos: dict[str, list[float]] = {}
     by_date: dict[str, list[dict]] = {}
     for o in filled:
         sym = o.symbol
         qty, cost_total = pos.get(sym, [0.0, 0.0])
+        pnl = None
+        pnl_pct = None
         if o.side == Side.BUY:
             qty += o.filled_qty
             cost_total += o.notional + o.fee
         else:
             sell_qty = min(o.filled_qty, int(qty))
             if qty > 0:
-                cost_total -= (cost_total / qty) * sell_qty
+                avg = cost_total / qty
+                # 逐笔实现盈亏：卖出净价 − 卖出前含费加权平均成本（与 daily_pnl
+                # 的已实现口径一致）；同日各笔之和 = 当天标题「已实现」（2026-12-22）
+                basis = avg * sell_qty
+                pnl = round((o.notional - o.fee) - basis, 2)
+                # 盈亏比例 = 盈亏 ÷ 该笔成本（与历史持仓表 pnl_pct 口径一致）
+                pnl_pct = round(pnl / basis * 100, 2) if basis > 0 else None
+                cost_total -= basis
             qty -= sell_qty
             if qty <= 0:
                 qty, cost_total = 0.0, 0.0
@@ -166,8 +212,13 @@ def _ledger_fills_by_date() -> dict[str, list[dict]]:
             "price": o.filled_price,
             "pos_qty": int(qty),
             "cost": round(avg_cost, 4),
+            "pnl": pnl,
+            "pnl_pct": pnl_pct,
             "at": o.filled_at,
             "order_at": o.created_at,
+            "risk_source": (getattr(o, "risk_source", "")
+                            if "|RISK|" in str(getattr(o, "idem_key", "") or "")
+                            else ""),
         })
     return by_date
 
@@ -374,9 +425,25 @@ def _run_row(r: dict) -> str:
             stamp = f' · {at}成'
         else:
             stamp = ""
+        # 卖出成交行末尾追加该笔实现盈亏与比例（红涨绿跌，2026-12-22 用户要求；
+        # 字号与 .fill 一致、常规字重，避免过大不协调）
+        pnl_txt = ""
+        if not is_buy and f.get("pnl") is not None:
+            v = float(f["pnl"])
+            pcls = "up" if v > 0 else ("down" if v < 0 else "flat")
+            pct = f.get("pnl_pct")
+            pct_txt = f" ({pct:+.2f}%)" if pct is not None else ""
+            pnl_txt = (f' · 盈亏 <span class="fill-pnl {pcls}">'
+                       f'{v:+,.2f}{pct_txt}</span>')
+        # 风控卖点来源标签（2026-12-22：非 MA7 穿越卖点标出具体 R1~R4 原因）
+        risk_txt = ""
+        if not is_buy:
+            rlabel = _risk_label(f.get("risk_source") or "")
+            if rlabel:
+                risk_txt = f'<span class="risk-src">{_esc(rlabel)}</span>'
         rows.append(ev_row(
             f'<span class="{cls}">成交 {_esc(name)} {act} '
-            f'{qty}股 @{price:.2f}｜{tail}{stamp}</span>'))
+            f'{qty}股 @{price:.2f}｜{tail}{stamp}</span>{risk_txt}{pnl_txt}'))
 
     # 2) 挂单中（每笔独立一行）
     for p in pending:
@@ -389,14 +456,20 @@ def _run_row(r: dict) -> str:
         risk = "·风控" if p.get("risk") else ""
         at = str(p.get("at") or "")[11:16]
         at_txt = f' {at} 挂出' if at else ""
+        risk_txt = ""
+        if p.get("risk") and not is_buy:
+            rlabel = _risk_label(p.get("risk_source") or "")
+            if rlabel:
+                risk_txt = f'<span class="risk-src">{_esc(rlabel)}</span>'
         rows.append(ev_row(
             f'<span class="{cls}">挂单中 {_esc(name)} {act}{risk} '
-            f'{qty}股 @{limit:.2f}{at_txt}</span>'))
+            f'{qty}股 @{limit:.2f}{at_txt}</span>{risk_txt}'))
 
     # 3) 买卖点信号：按时间聚合（同一轮次 = 同一时间点）。
     #    每个信号 tag 后直接跟状态灰色文案（用 _signal_status_text 从账本订单
     #    关联真实成交价/时间、挂单价/挂出时间；2026-12-09 用户改）。
     if hits:
+        day = str(r.get("date") or r.get("ts") or "")[:10]
         sig_tags = []
         for h in hits:
             cls = "buy" if h["signal"] == "BUY" else "sell"
@@ -409,7 +482,7 @@ def _run_row(r: dict) -> str:
             tag = f'<span class="tag {cls}">{_esc(name)}{period} {txt} {price}</span>'
             # 状态灰色文案（直接跟在买卖点后面）：账本真实成交/挂单优先
             st = str(h.get("status") or "")
-            label = _signal_status_text(h)
+            label = _signal_status_text(h, day=day)
             if label:
                 tag += f'<span class="dim" title="{_esc(st)}">{_esc(label)}</span>'
             # MA7 偏离预警（仅买点）
@@ -428,6 +501,202 @@ def _run_row(r: dict) -> str:
         rows.append(ev_row(summary, cls="sm"))
 
     return "".join(rows)
+
+
+def _split_cross_day(runs: list[dict], day: str, names: dict[str, str]) -> list[dict]:
+    """跨日成交的展示归属处理（2026-12-22 用户确认）。
+
+    跨日成交 = 挂单日 created_at 在本日、实际成交日 filled_at 晚于本日
+    （如 15:00 挂单 → 次日 09:35 成交）：
+    1. 成交信息只展示在真正成交日：去掉本日 run 里 at 不属于本日的 fills
+       （成交日由当日 run 或 `_ledger_fills_by_date` 伪轮次展示）；
+    2. 挂单日确有挂单（订单 created_at 在本日）→ 给该轮补一条「挂单中」事件，
+       走现有 pending 渲染样式；
+    3. 过滤后既无 items 也无 fills 的轮次丢弃。
+    """
+    out: list[dict] = []
+    for r in runs:
+        fills = r.get("fills") or []
+        keep = [f for f in fills
+                if not str(f.get("at") or "")[:10]
+                or str(f.get("at") or "")[:10] == day]
+        pending = list(r.get("pending") or [])
+        seen = {(str(p.get("symbol")), str(p.get("at") or "")) for p in pending}
+        extra: list[dict] = []
+        for i in (r.get("items") or []):
+            if not i.get("signal"):
+                continue
+            idem = (f"{i.get('code')}|{i.get('period') or ''}"
+                    f"|{i.get('bar') or ''}|{i.get('signal')}")
+            o = _ORDER_BY_IDEM.get(idem)
+            if not o or o.get("status") != "FILLED":
+                continue
+            created_at = str(o.get("created_at") or "")
+            filled_at = str(o.get("filled_at") or "")
+            if created_at[:10] != day or not (filled_at[:10]
+                                              and filled_at[:10] > day):
+                continue
+            sym = str(o.get("symbol") or i.get("code") or "")
+            key = (sym, created_at)
+            if key in seen:
+                continue
+            seen.add(key)
+            extra.append({
+                "symbol": sym,
+                "name": str(i.get("name") or names.get(sym, sym)),
+                "side": str(o.get("side") or ""),
+                "qty": int(o.get("order_qty") or 0),
+                "limit": round(float(o.get("limit_price") or 0), 3),
+                "risk": "|RISK|" in str(o.get("idem_key") or idem),
+                "risk_source": str(o.get("risk_source") or ""),
+                "at": created_at,
+            })
+        if len(keep) == len(fills) and not extra:
+            out.append(r)
+            continue
+        nr = dict(r)
+        nr["fills"] = keep
+        if extra:
+            nr["pending"] = pending + extra
+        if not (nr.get("items") or keep):
+            continue
+        out.append(nr)
+    return out
+
+
+def _dedupe_pending(runs: list[dict]) -> list[dict]:
+    """同一股票当日只展示最新一条「挂单中」状态（2026-12-22 用户确认）。
+
+    - 当日有成交（当日 runs 的 fills 含该股，含账本成交伪轮次）→ 该股当日
+      不展示挂单中事件行，只展示成交那条；
+    - 当日无成交 → 该股当日只保留最后一次挂单中（轮次时间最晚的一条；
+      同一轮多笔取挂出时间最晚的一笔），其余轮次重复的挂单中行移除。
+    跨日成交不受影响：挂单日当日无成交 → 保留挂单中；成交日只有成交。
+    runs 需已按 ts 倒序；返回新列表，不改传入 dict 的 pending 原值。
+    """
+    filled = {str(f.get("symbol") or "")
+              for r in runs for f in (r.get("fills") or [])}
+    seen: set[str] = set(filled)
+    out: list[dict] = []
+    for r in runs:
+        pend = r.get("pending") or []
+        if not pend:
+            out.append(r)
+            continue
+        # 同轮多笔按挂出时间倒序，最新的一笔优先保留
+        keep_ids: set[int] = set()
+        for p in sorted(pend, key=lambda x: str(x.get("at") or ""), reverse=True):
+            sym = str(p.get("symbol") or "")
+            if sym in seen:
+                continue
+            seen.add(sym)
+            keep_ids.add(id(p))
+        if len(keep_ids) == len(pend):
+            out.append(r)
+            continue
+        nr = dict(r)
+        nr["pending"] = [p for p in pend if id(p) in keep_ids]
+        out.append(nr)
+    return out
+
+
+def _attach_unfilled_pending(runs: list[dict], day: str,
+                             names: dict[str, str]) -> list[dict]:
+    """当日挂单未成交的买单补一条「挂单中」事件行（2026-12-22 用户确认）。
+
+    重放落盘 CANCELLED 订单后，账本可还原挂出时刻、股数与限价；scan_history
+    的「收盘撤单·未成交」信号本身只带 limit/bar。这里把两者关联，补出
+    「挂单中 名称 买 N股 @限价 HH:MM 挂出」事件行，放在当日最晚轮次（与
+    被归位到该轮次的「当日未成交」灰字同轮展示），最终由 `_dedupe_pending`
+    按同股票当日只留最新状态去重。不原地修改传入的 run dict。
+    """
+    cancel_items = [i for r in runs for i in (r.get("items") or [])
+                    if str(i.get("status") or "").startswith("收盘撤单")]
+    if not cancel_items:
+        return runs
+    existing = {(str(p.get("symbol") or ""), str(p.get("at") or ""))
+                for r in runs for p in (r.get("pending") or [])}
+    extra: list[dict] = []
+    for i in cancel_items:
+        sym = str(i.get("code") or "")
+        idem = (f"{sym}|{i.get('period') or ''}"
+                f"|{i.get('bar') or ''}|{i.get('signal') or ''}")
+        o = _ORDER_BY_IDEM.get(idem)
+        if not o or o.get("status") not in ("CANCELLED", "REJECTED"):
+            continue
+        at = str(o.get("created_at") or "")
+        if at[:10] != day:
+            continue
+        qty = int(o.get("order_qty") or 0)
+        limit = float(o.get("limit_price") or 0)
+        if not sym or qty <= 0 or limit <= 0:
+            continue
+        key = (sym, at)
+        if key in existing:
+            continue
+        existing.add(key)
+        extra.append({
+            "symbol": sym,
+            "name": str(i.get("name") or names.get(sym, sym)),
+            "side": str(o.get("side") or i.get("signal") or ""),
+            "qty": qty,
+            "limit": round(limit, 3),
+            "risk": False,
+            "at": at,
+        })
+    if not extra:
+        return runs
+    latest = max(runs, key=lambda x: x.get("ts", ""))
+    out = []
+    for r in runs:
+        if r is latest:
+            nr = dict(r)
+            nr["pending"] = list(r.get("pending") or []) + extra
+            out.append(nr)
+        else:
+            out.append(r)
+    return out
+
+
+def _attach_fill_pnl(runs: list[dict],
+                     pnl_by_key: dict[tuple[str, str], float | None],
+                     pct_by_key: dict[tuple[str, str], float | None] | None = None
+                     ) -> list[dict]:
+    """给 scan_history 自带的卖出成交补齐账本逐笔实现盈亏与比例（2026-12-22）。
+
+    pnl_by_key = {(symbol, filled_at): pnl}、pct_by_key = {...: pnl_pct}，
+    来自 `_ledger_fills_by_date`。账本伪轮次成交自带 pnl/pnl_pct；实盘/原记录
+    fills 无此字段，按 (symbol, at) 关联补上后两类成交行统一展示。
+    不原地修改传入的 run/fill dict。
+    """
+    pct_by_key = pct_by_key or {}
+    out: list[dict] = []
+    for r in runs:
+        fills = r.get("fills") or []
+        if not fills:
+            out.append(r)
+            continue
+        new_fills: list[dict] = []
+        changed = False
+        for f in fills:
+            if str(f.get("side")) == "SELL" and f.get("pnl") is None:
+                key = (str(f.get("symbol") or ""), str(f.get("at") or ""))
+                if key in pnl_by_key:
+                    nf = dict(f)
+                    nf["pnl"] = pnl_by_key[key]
+                    if key in pct_by_key:
+                        nf["pnl_pct"] = pct_by_key[key]
+                    new_fills.append(nf)
+                    changed = True
+                    continue
+            new_fills.append(f)
+        if changed:
+            nr = dict(r)
+            nr["fills"] = new_fills
+            out.append(nr)
+        else:
+            out.append(r)
+    return out
 
 
 def _trade_data(closes: dict[str, dict[str, float]] | None = None):
@@ -464,6 +733,7 @@ def _live_pending() -> list[dict]:
                  "qty": o.qty,
                  "limit": round(float(o.limit_price), 3),
                  "risk": "|RISK|" in (o.idem_key or ""),
+                 "risk_source": getattr(o, "risk_source", ""),
                  "at": o.created_at}
                 for o in OrderStore(PROJECT_DIR / "data").open_orders()]
     except Exception:  # noqa: BLE001
@@ -478,9 +748,14 @@ def _pending_line(rows: list[dict]) -> str:
         is_buy = str(p.get("side")) == "BUY"
         act = "买" if is_buy else "卖"
         risk = "·风控" if p.get("risk") else ""
+        rlabel = ""
+        if p.get("risk") and not is_buy:
+            rlabel = _risk_label(p.get("risk_source") or "")
+        risk_txt = f'<span class="risk-src">{_esc(rlabel)}</span>' if rlabel else ""
         clock = str(p.get("at", ""))[11:16]
         tags.append(f'<b>{_esc(p.get("name") or p.get("symbol"))}</b> '
                     f'{act}{risk} {int(p.get("qty") or 0)}股 @{float(p.get("limit") or 0):.2f}'
+                    f'{risk_txt}'
                     f'<span class="dim"> · {clock} 挂出</span>')
     return ('<div class="pending-line">仍在挂单中 ' + str(len(rows)) + ' 笔：'
             + "　|　".join(tags) + '</div>')
@@ -738,10 +1013,23 @@ def render_board() -> Path:
     # 仅观察标的区：用上面同一份日线缓存算涨跌，零新增请求（2026-12-12）
     observe_block = _observe_block(closes)
 
+    # 代码 → 名称：配置表 + scan_history items 兜底（已移出配置的历史标的
+    # 如 002180 也能显示名称，2026-12-22）。
+    names = _name_map()
+    for r in recs:
+        for i in (r.get("items") or []):
+            if i.get("code") and i.get("name"):
+                names.setdefault(str(i["code"]), str(i["name"]))
+
     # 账本成交流（补挂/风控/手动等不经 scan_history 的成交）按成交日分组。
     # 为每笔成交生成独立伪轮次，使其在看板「逐轮事件」里显示成独立成交流
     # （2026-12-09 用户要求）；与 scan_history 自带 fills 按 (symbol, at) 去重。
-    ledger_fills = _ledger_fills_by_date()
+    ledger_fills = _ledger_fills_by_date(names)
+    # 账本逐笔实现盈亏 {(symbol, filled_at): pnl}，供 scan_history 自带成交补显示
+    pnl_by_key = {(f["symbol"], str(f["at"])): f.get("pnl")
+                  for day_fills in ledger_fills.values() for f in day_fills}
+    pct_by_key = {(f["symbol"], str(f["at"])): f.get("pnl_pct")
+                  for day_fills in ledger_fills.values() for f in day_fills}
 
     blocks = []
     for d in sorted(by_date, reverse=True):
@@ -749,6 +1037,10 @@ def render_board() -> Path:
         runs = sorted([r for r in by_date[d]
                        if r.get("items") or r.get("fills")],
                       key=lambda x: x.get("ts", ""), reverse=True)
+        # 跨日成交展示归属：成交只展示在成交日；挂单日确有挂单则补「挂单中」事件
+        runs = _split_cross_day(runs, d, names)
+        if not runs:
+            continue
         # 去重键：scan_history 已记录的成交
         seen = {(str(f.get("symbol")), str(f.get("at")))
                 for r in runs for f in (r.get("fills") or [])}
@@ -768,10 +1060,6 @@ def render_board() -> Path:
             })
         # 按时间重新排序（伪轮次插入到正确位置）
         runs.sort(key=lambda x: x.get("ts", ""), reverse=True)
-        if not runs:
-            continue
-        hits_day = sum(1 for r in runs for i in (r.get("items") or []) if i.get("signal"))
-        lim_runs = sum(1 for r in runs if _counts(r.get("items") or [])["lim"] > 0)
 
         # 收盘撤单统一显示在当日收盘时间点（2026-12-09 用户改）：
         # 挂单未成交的撤单本质发生在收盘后，应从信号产生轮次移到当日最晚轮次。
@@ -789,8 +1077,16 @@ def render_board() -> Path:
                     r["items"] = [i for i in items if i not in removed]
                     # 从原轮次移除后，若该轮无 items 且无 fills，保留（结算轮仍显示）
             latest.setdefault("items", []).extend(cancel_items)
-        # 重新计算命中数（撤单信号移到了最晚轮次，但总数不变）
+        # 当日未成交挂单补「挂单中」事件行（与「当日未成交」灰字同轮展示，2026-12-22）
+        runs = _attach_unfilled_pending(runs, d, names)
+        # 同一股票当日只展示最新挂单中状态：有成交不显示挂单中；未成交只留最后一次
+        runs = _dedupe_pending(runs)
+        # 卖出成交行展示该笔实现盈亏（scan_history 自带成交按 (symbol, at) 补账本 pnl）
+        runs = _attach_fill_pnl(runs, pnl_by_key, pct_by_key)
+        if not runs:
+            continue
         hits_day = sum(1 for r in runs for i in (r.get("items") or []) if i.get("signal"))
+        lim_runs = sum(1 for r in runs if _counts(r.get("items") or [])["lim"] > 0)
 
         pn = day_pnl.get(d) or {}
         sells = int(pn.get("sells") or 0)
@@ -878,6 +1174,9 @@ td.sm{{color:#6b7280;font-size:12.5px;white-space:nowrap}}
 .lim{{color:#c2410c}}
 .fail{{color:#b91c1c}}
 .dim{{color:#a3a9b3}}
+/* 风控卖点来源标签（2026-12-22：R1~R4 具体原因） */
+.risk-src{{display:inline-block;margin-left:6px;padding:0 5px;border-radius:4px;
+  font-size:11.5px;color:#b45309;background:#fff7ed;white-space:nowrap}}
 .trade-bar{{display:flex;flex-wrap:wrap;gap:6px 22px;background:var(--card);border:1px solid var(--line);
   border-radius:12px;padding:12px 16px;margin-bottom:14px}}
 .trade-bar div{{min-width:74px}}
@@ -896,6 +1195,7 @@ td.sm{{color:#6b7280;font-size:12.5px;white-space:nowrap}}
   font-variant-numeric:tabular-nums;margin-right:6px}}
 .fill.buy{{background:#fdecec;color:var(--red)}}
 .fill.sell{{background:#e9f6f0;color:var(--grn)}}
+.fill-pnl{{font-size:12.5px;font-variant-numeric:tabular-nums}}
 .card{{background:var(--card);border:1px solid var(--line);border-radius:12px;
   margin-bottom:14px;overflow:hidden}}
 .card h2{{font-size:13px;margin:0;padding:11px 16px;border-bottom:1px solid #f2f3f5;

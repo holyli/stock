@@ -211,12 +211,12 @@ class ExitRulesDecisionTests(unittest.TestCase):
         cfg = SellConfig.from_config({"trade": {"risk": {"time_exit_days": 0}}})
         self.assertIsNone(evaluate_risk(self._ctx(), cfg))
 
-    def test_priority_ma7_confirm_lowest(self):
-        """MA7 确认一根为最低优先级（2026-12-06）：R4 命中则 MA7 不触发。"""
+    def test_priority_ma7_confirm_highest(self):
+        """MA7 确认一根为最高优先级（2026-12-22）：R4 同时命中时 MA7 先触发。"""
         d = evaluate_risk(self._ctx(cost_price=100.0, live=92.0,
-                                    peak_price=105.0,   # 回撤 -12.4% → R4 触发
+                                    peak_price=105.0,   # 回撤 -12.4% → R4 也会触发
                                     ma7_pending=True, ma7_current=95.0), self.cfg)
-        self.assertEqual(d.source, "trail")   # R4 优先于 MA7 确认一根
+        self.assertEqual(d.source, "ma7_confirm")   # MA7 优先于 R4
 
     def test_ma7_confirm_triggers_when_no_higher_rule(self):
         """上根下穿 + 本轮 close < MA7 → MA7 确认一根触发。"""
@@ -324,6 +324,96 @@ class SellConfigTests(unittest.TestCase):
         c = SellConfig.from_config({"trade": {"risk": {
             "preclose_minutes": 0, "preclose_cn": ["14:50", "15:00"]}}})
         self.assertEqual(c.preclose_window("cn"), ("14:50", "15:00"))
+
+
+class NewRiskRules20261222(unittest.TestCase):
+    """2026-12-22 三项改动：R2 启用 / R4 单日跌幅 / MA7 最高优先级。"""
+
+    def setUp(self):
+        self.cfg = SellConfig()      # r2_enabled=True, daily_drop_pct=6.0
+
+    @staticmethod
+    def _ctx(**kw):
+        base = dict(symbol="300750", live=100.0, cost_price=100.0,
+                    qty=100, available=100, scan_signal=None,
+                    is_preclose=False, buy_price_today=None, buy_qty_today=0,
+                    market="cn", buy_date="2026-11-20", peak_price=100.0,
+                    held_trading_days=2, prev_close=0.0)
+        base.update(kw)
+        return RiskContext(**base)
+
+    # ---- R2 开关 ----
+    def test_r2_enabled_by_default(self):
+        self.assertTrue(self.cfg.r2_enabled)
+        d = evaluate_risk(self._ctx(live=93.0, peak_price=0.0, buy_date=None),
+                          self.cfg)
+        self.assertEqual(d.source, "stop")
+
+    def test_r2_can_still_be_disabled(self):
+        cfg = SellConfig.from_config({"trade": {"risk": {"r2_enabled": False}}})
+        self.assertIsNone(evaluate_risk(
+            self._ctx(live=93.0, peak_price=0.0, buy_date=None), cfg))
+
+    # ---- R4 单日跌幅 ----
+    def test_r4_daily_drop_triggers(self):
+        # 昨收 100、现价 93.5 → -6.5% ≥6%，无高点回撤（peak=93.5）
+        d = evaluate_risk(self._ctx(live=93.5, prev_close=100.0,
+                                    peak_price=93.5), self.cfg)
+        self.assertEqual(d.source, "trail")
+        self.assertIn("下跌 -6.50%", d.reason)
+
+    def test_r4_daily_drop_not_at_five_pct(self):
+        # 昨收 100、现价 95 → -5% 不触发；保证无其他规则命中
+        self.assertIsNone(evaluate_risk(
+            self._ctx(live=95.0, prev_close=100.0, peak_price=95.0,
+                      held_trading_days=0), self.cfg))
+
+    def test_r4_daily_drop_needs_prev_close(self):
+        # 关掉 R2 才能隔离验证 R4：无昨收时 R4 单日跌幅分支不触发
+        cfg = SellConfig.from_config({"trade": {"risk": {"r2_enabled": False}}})
+        self.assertIsNone(evaluate_risk(
+            self._ctx(live=93.0, prev_close=0.0, peak_price=93.0,
+                      held_trading_days=0), cfg))
+
+    def test_r4_daily_drop_needs_buy_date(self):
+        cfg = SellConfig.from_config({"trade": {"risk": {"r2_enabled": False}}})
+        self.assertIsNone(evaluate_risk(
+            self._ctx(live=93.0, prev_close=100.0, buy_date=None,
+                      peak_price=93.0, held_trading_days=0), cfg))
+
+    def test_daily_drop_pct_configurable(self):
+        cfg = SellConfig.from_config({"trade": {"risk": {"daily_drop_pct": 3.0,
+                                                          "r2_enabled": False}}})
+        d = evaluate_risk(self._ctx(live=96.0, prev_close=100.0,
+                                    peak_price=96.0, held_trading_days=0), cfg)
+        self.assertEqual(d.source, "trail")   # -4% ≥ 3%
+
+    # ---- 优先级：MA7 > R4 > R2 ----
+    def test_ma7_beats_daily_drop(self):
+        d = evaluate_risk(self._ctx(live=93.0, prev_close=100.0,
+                                    peak_price=93.0, ma7_pending=True,
+                                    ma7_current=95.0), self.cfg)
+        self.assertEqual(d.source, "ma7_confirm")
+
+    def test_daily_drop_beats_r2(self):
+        # 昨收 100、现价 93：R4 单日跌幅 -7% 与 R2 浮亏 -7% 同时命中，R4 优先
+        d = evaluate_risk(self._ctx(live=93.0, prev_close=100.0,
+                                    peak_price=93.0, buy_date=None), self.cfg)
+        # buy_date=None 时 R4 不触发，需带 buy_date
+        self.assertEqual(d.source, "stop")
+        d2 = evaluate_risk(self._ctx(live=93.0, prev_close=100.0,
+                                     peak_price=93.0), self.cfg)
+        self.assertEqual(d2.source, "trail")
+
+    # ---- 看板来源标签 ----
+    def test_risk_source_labels(self):
+        from domains.dashboard.scan_log import _risk_label
+        self.assertEqual(_risk_label("stop"), "R2累计亏损")
+        self.assertEqual(_risk_label("preclose"), "R1收盘前亏损")
+        self.assertEqual(_risk_label("time_exit"), "R3时间退出")
+        self.assertEqual(_risk_label("trail"), "R4高点回撤/单日跌幅")
+        self.assertEqual(_risk_label("ma7_confirm"), "MA7确认下穿")
+        self.assertEqual(_risk_label(""), "")
 
 
 if __name__ == "__main__":

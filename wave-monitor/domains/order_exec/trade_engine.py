@@ -636,6 +636,7 @@ class TradeEngine:
                      "qty": o.qty,
                      "limit": round(float(o.limit_price), 3),
                      "risk": "|RISK|" in (o.idem_key or ""),
+                     "risk_source": getattr(o, "risk_source", ""),
                      "at": o.created_at}
                     for o in self.store.open_orders()]
         except Exception:  # noqa: BLE001 - 看板数据不能拖垮扫描

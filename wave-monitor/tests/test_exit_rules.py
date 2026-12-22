@@ -56,6 +56,9 @@ class ExitRulesIntegrationTests(unittest.TestCase):
         eng._price_cache = {symbol: live}
         eng._after_close = lambda market="cn": False
         eng._is_preclose = lambda sym: False
+        # 2026-12-22：R4 新增单日跌幅分支读昨收；本类只验证原有 R1~R4/峰值规则，
+        # mock 掉避免读到真实缓存昨收（208.8）意外触发新分支。新分支由专门测试覆盖。
+        eng._prev_close = lambda sym, day="": 0.0
         return eng
 
     def _hold(self, *, cost=100.0, qty=100, available=100, symbol="300750",

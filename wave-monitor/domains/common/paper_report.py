@@ -283,92 +283,172 @@ def _daily_realized(orders: list) -> dict[str, dict]:
             for d, v in by.items()}
 
 
-def _daily_holdings(orders: list) -> dict[str, dict[str, int]]:
-    """重放每日结束时的持仓股数；未下单的日期由调用方取最近快照。"""
-    qty: dict[str, int] = {}
-    snap: dict[str, dict[str, int]] = {}
+def _daily_batches(orders: list) -> dict[str, dict]:
+    """按订单流重放持仓批次，输出每日结束时的快照。
+
+    每个批次 `[买入日, 股数, 含费买入价]`；买入价 = `(notional+fee)/filled_qty`。
+    卖出按 FIFO 匹配批次，卖出净价 = `(notional-fee)/filled_qty`；一笔卖出可能
+    跨多个批次，但卖出笔数按有效卖单计 1 次。返回：
+    `{date: {"lots": {sym: [(buy_date, qty, price), ...]},
+             "sells": [(sym, qty, sell_price, buy_date, buy_price), ...],
+             "sell_count": int}}`。
+    """
+    lots: dict[str, list[list]] = {}
+    sell_by_day: dict[str, list] = {}
+    count_by_day: dict[str, int] = {}
+    snap: dict[str, dict] = {}
     for o in orders:
         at = o.filled_at or o.created_at
         if not at:
             continue
+        d = at[:10]
+        book = lots.setdefault(o.symbol, [])
         if o.side == Side.BUY:
-            qty[o.symbol] = qty.get(o.symbol, 0) + o.filled_qty
+            px = (o.notional + o.fee) / o.filled_qty if o.filled_qty else 0.0
+            book.append([d, o.filled_qty, px])
         else:
-            qty[o.symbol] = max(0, qty.get(o.symbol, 0) - o.filled_qty)
-        snap[at[:10]] = {s: q for s, q in qty.items() if q > 0}
+            px = (o.notional - o.fee) / o.filled_qty if o.filled_qty else 0.0
+            remain = o.filled_qty
+            rec = sell_by_day.setdefault(d, [])
+            matched = False
+            for lot in book:
+                if remain <= 0:
+                    break
+                take = min(remain, lot[1])
+                rec.append((o.symbol, take, px, lot[0], lot[2]))
+                lot[1] -= take
+                remain -= take
+                matched = True
+            book[:] = [x for x in book if x[1] > 1e-9]
+            if matched:
+                count_by_day[d] = count_by_day.get(d, 0) + 1
+        snap[d] = {
+            "lots": {s: [(x[0], x[1], x[2]) for x in v if x[1] > 1e-9]
+                     for s, v in lots.items() if v},
+            "sells": list(sell_by_day.get(d, ())),
+            "sell_count": count_by_day.get(d, 0),
+        }
     return snap
 
 
-def _daily_float(dates: list[str], holdings: dict[str, dict[str, int]],
+def _daily_float(dates: list[str], batches: dict[str, dict],
                  closes: dict[str, dict[str, float]],
-                 today_prices: dict[str, float], as_of: date) -> dict[str, float | None]:
-    """逐日持仓股数 ×（当日价 − 昨收）；当日价用 today_prices，历史用缓存 close。"""
-    hold_dates = sorted(holdings)
+                 today_prices: dict[str, float], as_of: date
+                 ) -> tuple[dict[str, float | None], dict[str, tuple[float, int] | None]]:
+    """按批次算每日持仓浮动与当日卖出盈亏。
+
+    隔夜批次基准为昨收，当日买入批次基准为含费买入价；卖出同理。
+    当日价用 today_prices，历史用缓存 close。返回 (浮动, (已实现, 卖出笔数))。
+    """
+    batch_dates = sorted(batches)
     sym_dates = {s: sorted(m) for s, m in closes.items()}
     today = as_of.isoformat()
-    out: dict[str, float | None] = {}
+    fl: dict[str, float | None] = {}
+    rz: dict[str, tuple[float, int] | None] = {}
     for d in dates:
-        idx = bisect_right(hold_dates, d) - 1
-        snap = holdings[hold_dates[idx]] if idx >= 0 else {}
-        total = 0.0
-        ok = not snap                    # 空仓日浮动为 0，不是数据不足
-        for sym, q in snap.items():
-            if q <= 0:
-                continue
+        idx = bisect_right(batch_dates, d) - 1
+        rec = batches[batch_dates[idx]] if idx >= 0 else {
+            "lots": {}, "sells": [], "sell_count": 0}
+
+        def price_pair(sym: str) -> tuple[float, float] | None:
+            """返回 (昨收, 当日价)；当日价缺失用昨收占位（无当日价则不更新盈亏）。"""
             series = closes.get(sym) or {}
             ds = sym_dates.get(sym) or []
             if not ds:
-                continue
+                return None
             if d == today and sym in today_prices:
                 j = bisect_left(ds, d) - 1
                 if j < 0:
-                    continue
-                prev = float(series[ds[j]])
-                cur = float(today_prices[sym])
-            else:
-                if d not in series:
-                    continue
-                j = ds.index(d)
-                if j == 0:
-                    continue
-                prev = float(series[ds[j - 1]])
-                cur = float(series[d])
+                    return None
+                return float(series[ds[j]]), float(today_prices[sym])
+            if d not in series:
+                return None
+            j = ds.index(d)
+            if j == 0:
+                return None
+            return float(series[ds[j - 1]]), float(series[d])
+
+        # 持仓浮动：逐批次按买入日选基准价
+        total = 0.0
+        ok = not rec["lots"]            # 空仓日浮动为 0，不是数据不足
+        for sym, lots in rec["lots"].items():
+            pair = price_pair(sym)
+            if pair is None:
+                continue
+            prev, cur = pair
             if prev <= 0:
                 continue
-            total += q * (cur - prev)
-            ok = True
-        out[d] = round(total, 2) if ok else None
-    return out
+            for buy_d, q, buy_px in lots:
+                if q <= 0:
+                    continue
+                base = buy_px if buy_d == d else prev
+                total += q * (cur - base)
+                ok = True
+        fl[d] = round(total, 2) if ok else None
+
+        # 当日卖出盈亏：逐卖出批次按买入日选基准价。
+        # 昨收只取 closes 中 < d 的最近收盘，不依赖当日价/当前持仓价——
+        # 当日清仓卖出的标的已不在持仓里，且当日未收盘时无当日价，若走 price_pair
+        # 会误判「数据不足」，把整笔卖出回退成 0（2026-12-22 修复）。
+        def prev_close(sym: str) -> float | None:
+            series = closes.get(sym) or {}
+            ds = sym_dates.get(sym) or []
+            j = bisect_left(ds, d) - 1
+            return float(series[ds[j]]) if j >= 0 else None
+
+        sell_total = 0.0
+        sell_ok = not rec["sells"]
+        for sym, q, sell_px, buy_d, buy_px in rec["sells"]:
+            if buy_d == d:
+                base = buy_px
+            else:
+                prev = prev_close(sym)
+                if prev is None or prev <= 0:
+                    continue
+                base = prev
+            sell_total += q * (sell_px - base)
+            sell_ok = True
+        rz[d] = (round(sell_total, 2), rec["sell_count"]) if sell_ok else None
+    return fl, rz
 
 
 def daily_pnl(store: OrderStore | None = None,
               closes: dict[str, dict[str, float]] | None = None,
               today_prices: dict[str, float] | None = None,
               as_of: date | None = None) -> dict[str, dict]:
-    """按日返回已实现盈亏、卖出笔数、持仓浮盈亏与合计。
+    """按日返回已实现盈亏、卖出笔数、持仓浮盈亏与当日合计。
 
+    - realized / sells（标题栏「已实现」）：加权平均成本口径，与 realized()
+      累计口径一致，即 Σ（卖出净价 − 买入平均价）× 卖出股数。
+    - float（持仓浮动）：按买入批次拆分，隔夜批次用昨收、当日买入批次用含费
+      买入价作基准；当日买入不按整体涨幅起算。
+    - total（当日合计）：账户净值日变动 = 持仓浮动 + 当日卖出批次盈亏
+      （隔夜批次用昨收衔接、当日买入批次用含费买入价），跨日不重复。
+    「已实现」与「当日合计」口径不同、分开展示，不要求相加相等（2026-12-22）。
     closes: {symbol: {date: close}}，来自本地日线缓存；today_prices: {symbol: price}，
-    当日未收盘时用账户 last_price。两者缺失时浮动/合计为 None，不伪造 0。
+    当日未收盘时用账户 last_price。价格缺失时浮动/合计为 None，不伪造 0。
     """
     store = store or OrderStore()
     as_of = as_of or datetime.now().date()
     orders = _filled_orders(store)
-    rz = _daily_realized(orders)
-    holdings = _daily_holdings(orders)
-    dates = set(rz) | set(holdings)
+    batches = _daily_batches(orders)
+    rd = _daily_realized(orders)
+    dates = set(batches)
     for m in (closes or {}).values():
         dates |= set(m)
     dates.add(as_of.isoformat())
-    fl = _daily_float(sorted(dates), holdings, closes or {},
-                      today_prices or {}, as_of)
+    fl, rz = _daily_float(sorted(dates), batches, closes or {},
+                          today_prices or {}, as_of)
     out: dict[str, dict] = {}
     for d in sorted(dates):
-        r = rz.get(d, {"pnl": 0.0, "sells": 0})
+        r = rd.get(d, {"pnl": 0.0, "sells": 0})
+        batch = rz.get(d)
+        batch_realized = batch[0] if batch else 0.0
         f = fl.get(d)
         out[d] = {
             "realized": r["pnl"], "sells": r["sells"],
             "float": f,
-            "total": round(r["pnl"] + f, 2) if f is not None else None,
+            "total": round(batch_realized + f, 2) if f is not None else None,
         }
     return out
 

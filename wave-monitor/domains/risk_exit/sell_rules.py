@@ -22,19 +22,21 @@
 
 ② 持仓退出决策（2026-12-06 用户定义，含 MA7 确认一根）
 ----------------------------------------------------------------------
-按固定优先级 `R4 > R2 > R3 > R1 > MA7确认一根` 返回首个命中的决策
-（2026-12-06 用户改：R4 提到最高，MA7 确认一根加为最低优先级）：
+按固定优先级 `MA7确认一根 > R4 > R2 > R3 > R1` 返回首个命中的决策
+（2026-12-22 用户改：MA7 确认一根提到最高优先级；R2 重新启用；
+  R4 加「股价比上一交易日收盘下跌 ≥daily_drop_pct(6%)」条件）：
 
-  R4 高点回撤   有买点日、peak_price > 0、现价较买点后高点
-               <= -trail_drawdown_pct(8%) → 退出
+  MA7 确认一根  上根 MA7 下穿（ma7_pending）+ 本轮 close < MA7
+               （live < ma7_current）→ 退出（source=ma7_confirm）
+  R4 高点回撤   有买点日，且满足以下任一 → 退出（source=trail）：
+                 · peak_price > 0、现价较买点后高点 <= -trail_drawdown_pct(8%)；
+                 · prev_close > 0、现价较上一交易日收盘 <= -daily_drop_pct(6%)
   R2 累计亏损   pnl <= -stop_loss_pct(6%) 且本轮该标的无 BUY → 退出
-               （r2_enabled=false 时整条规则关闭；2026-12-10 用户要求）
+               （r2_enabled=false 时整条规则关闭；2026-12-22 重新启用为 true）
   R3 时间退出   有买点日、持有 >= time_exit_days(5) 个交易日、
                且收益 < time_exit_min_profit_pct(3%)（含全部亏损）→ 退出
   R1 收盘前检查 收盘前 30 分钟 + 所有股票（含 A 股）+ 持仓亏损
                <= -preclose_stop_pct(4%) → 退出
-  MA7 确认一根  上根 MA7 下穿（ma7_pending）+ 本轮 close < MA7
-               （live < ma7_current）→ 退出（source=ma7_confirm）
 
 MA7 卖出模式（2026-12-07 用户改：按周期选）：
   immediate  下穿当根即卖（m60 短周期，快进快出）
@@ -86,6 +88,7 @@ class SellConfig:
 
     stop_loss_pct: float = 6.0
     r2_enabled: bool = True            # false = 关闭 R2 累计亏损止损（实盘/重放共用）
+    daily_drop_pct: float = 6.0        # 2026-12-22：R4 单日跌幅阈值，现价较上一交易日收盘下跌 ≥N% 退出
     preclose_stop_pct: float = 4.0
     preclose_cn: tuple[str, ...] = ("14:30", "15:00")
     preclose_hk: tuple[str, ...] = ("15:30", "16:00")
@@ -107,6 +110,7 @@ class SellConfig:
         return cls(
             stop_loss_pct=float(risk.get("stop_loss_pct", 6.0)),
             r2_enabled=bool(risk.get("r2_enabled", True)),
+            daily_drop_pct=float(risk.get("daily_drop_pct", 6.0)),
             preclose_stop_pct=float(risk.get("preclose_stop_pct", 4.0)),
             preclose_cn=tuple(risk.get("preclose_cn") or ("14:30", "15:00")),
             preclose_hk=tuple(risk.get("preclose_hk") or ("15:30", "16:00")),
@@ -187,6 +191,7 @@ class RiskContext:
     market: str = "cn"              # cn / hk（R1 只港股）
     buy_date: str | None = None     # 最近买点（成交买点日），缺则不触发 R3/R4
     peak_price: float = 0.0         # 自最近买点后的最高价，0 = 未知
+    prev_close: float = 0.0         # 上一交易日收盘价，0 = 未知（R4 单日跌幅判定用）
     held_trading_days: int = 0      # 买点日之后（不含）到今日的交易日数
     # MA7 确认一根（2026-12-06 用户改：MA7 卖点下穿后需次根仍 < MA7 才确认）
     ma7_pending: bool = False       # 上根是否 MA7 下穿（cross_down）
@@ -220,7 +225,7 @@ def trading_days_since(buy_date: str | None, today, is_open) -> int:
 
 
 def evaluate_risk(ctx: RiskContext, cfg: SellConfig) -> SellDecision | None:
-    """持仓退出判定：按 `R4 > R2 > R3 > R1 > MA7确认一根` 返回首个命中。
+    """持仓退出判定：按 `MA7确认一根 > R4 > R2 > R3 > R1` 返回首个命中。
 
     不做下单 / 幂等 / 重挂。返回 None 表示不卖。
     ★ 新增或调整退出条件的唯一入口。
@@ -232,22 +237,39 @@ def evaluate_risk(ctx: RiskContext, cfg: SellConfig) -> SellDecision | None:
     source = ""
     reason = ""
 
-    # 优先级 1：R4 高点回撤（2026-12-06 用户改：R4 提到最高优先级）
-    if (ctx.buy_date and ctx.peak_price > 0 and cfg.trail_drawdown_pct > 0):
-        drawdown = (ctx.live - ctx.peak_price) / ctx.peak_price * 100
-        if drawdown <= -cfg.trail_drawdown_pct:
-            source = "trail"
-            reason = (f"自买点后高点 {ctx.peak_price:.3f} 回撤 {drawdown:.2f}%"
-                      f"（阈值 {cfg.trail_drawdown_pct:g}%）→ 退出")
+    # 优先级 1：MA7 确认一根（2026-12-22 用户改：提到最高优先级）
+    # 上根下穿（ma7_pending）+ 本轮 close < MA7（live < ma7_current）→ 确认
+    if cfg.ma7_confirm and ctx.ma7_pending and ctx.ma7_current > 0:
+        if ctx.live < ctx.ma7_current:
+            source = "ma7_confirm"
+            reason = (f"MA7 确认下穿（上根跌破，本轮 close {ctx.live:.2f} < "
+                      f"MA7 {ctx.ma7_current:.2f}）→ 确认卖出")
 
-    # 优先级 2：R2 累计亏损（本轮刚出买点则跳过）
+    # 优先级 2：R4 高点回撤 / 单日跌幅（2026-12-22 用户改：单日跌幅≥6% 也退出）
+    if not reason and ctx.buy_date:
+        # 2a 高点回撤
+        if (ctx.peak_price > 0 and cfg.trail_drawdown_pct > 0):
+            drawdown = (ctx.live - ctx.peak_price) / ctx.peak_price * 100
+            if drawdown <= -cfg.trail_drawdown_pct:
+                source = "trail"
+                reason = (f"自买点后高点 {ctx.peak_price:.3f} 回撤 {drawdown:.2f}%"
+                          f"（阈值 {cfg.trail_drawdown_pct:g}%）→ 退出")
+        # 2b 单日跌幅：现价较上一交易日收盘下跌 ≥N%
+        if not reason and ctx.prev_close > 0 and cfg.daily_drop_pct > 0:
+            drop = (ctx.live - ctx.prev_close) / ctx.prev_close * 100
+            if drop <= -cfg.daily_drop_pct:
+                source = "trail"
+                reason = (f"股价比上一交易日收盘 {ctx.prev_close:.3f} 下跌 "
+                          f"{drop:.2f}%（阈值 {cfg.daily_drop_pct:g}%）→ 退出")
+
+    # 优先级 3：R2 累计亏损（本轮刚出买点则跳过）
     if (not reason and cfg.r2_enabled and pnl <= -cfg.stop_loss_pct
             and ctx.scan_signal != "BUY"):
         source = "stop"
         reason = (f"浮亏 {pnl:.2f}% 触发止损（阈值 {cfg.stop_loss_pct:g}%，"
                   f"本轮无买点）")
 
-    # 优先级 3：R3 满 5 个交易日且收益 < 3%（含全部亏损）
+    # 优先级 4：R3 满 5 个交易日且收益 < 3%（含全部亏损）
     if (not reason and ctx.buy_date and cfg.time_exit_days > 0
             and ctx.held_trading_days >= cfg.time_exit_days
             and pnl < cfg.time_exit_min_profit_pct):
@@ -255,7 +277,7 @@ def evaluate_risk(ctx: RiskContext, cfg: SellConfig) -> SellDecision | None:
         reason = (f"持有 {ctx.held_trading_days} 个交易日收益 {pnl:.2f}%"
                   f"（低于 {cfg.time_exit_min_profit_pct:g}%）→ 时间退出")
 
-    # 优先级 4：R1 收盘前 30 分钟，所有股票（含 A 股），持仓累计亏损超 4%
+    # 优先级 5：R1 收盘前 30 分钟，所有股票（含 A 股），持仓累计亏损超 4%
     preclose_allowed = (not cfg.preclose_hk_only) or ctx.market == "hk"
     if (not reason and ctx.is_preclose and preclose_allowed
             and pnl <= -cfg.preclose_stop_pct):
@@ -265,14 +287,6 @@ def evaluate_risk(ctx: RiskContext, cfg: SellConfig) -> SellDecision | None:
         reason = (f"收盘前持仓亏损 {pnl:.2f}%（阈值 {cfg.preclose_stop_pct:g}%）"
                   f"→ 卖出可卖 {sold} 股"
                   + (f"，其余 {frozen} 股受 T+1 限制暂不可卖" if frozen else ""))
-
-    # 优先级 5：MA7 确认一根（2026-12-06 用户改：MA7 卖点下穿后需次根仍 < MA7 才确认）
-    if not reason and cfg.ma7_confirm and ctx.ma7_pending and ctx.ma7_current > 0:
-        # 上根下穿（ma7_pending）+ 本轮 close < MA7（live < ma7_current）→ 确认
-        if ctx.live < ctx.ma7_current:
-            source = "ma7_confirm"
-            reason = (f"MA7 确认下穿（上根跌破，本轮 close {ctx.live:.2f} < "
-                      f"MA7 {ctx.ma7_current:.2f}）→ 确认卖出")
 
     if not reason or ctx.available <= 0:
         return None

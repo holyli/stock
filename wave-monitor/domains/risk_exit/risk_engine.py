@@ -146,6 +146,9 @@ def _risk_exits(eng, frames: dict) -> list[dict]:
             market=market,
             buy_date=buy_date,
             peak_price=(pos.peak_price if buy_date else 0.0),
+            # 上一交易日收盘价：R4 单日跌幅判定用（2026-12-22）。取不到返回 0，
+            # 该分支自动跳过，不影响其余规则。
+            prev_close=(eng._prev_close(symbol, today) if buy_date else 0.0),
             held_trading_days=held_days,
             ma7_pending=ma7_pending,
             ma7_current=ma7_current,
@@ -205,7 +208,8 @@ def _risk_exits(eng, frames: dict) -> list[dict]:
                       qty=decision.qty, limit_price=price,
                       created_at=_now(),
                       bar_time=datetime.now().strftime("%Y-%m-%d %H:%M"),
-                      period=period, signal_price=live, idem_key=idem)
+                      period=period, signal_price=live, idem_key=idem,
+                      risk_source=decision.source)  # 2026-12-22 看板标记来源
         order = eng.broker.submit(order)
         eng.store.append(order)
         if order.status == OrderStatus.SUBMITTED:

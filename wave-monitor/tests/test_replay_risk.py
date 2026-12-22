@@ -96,7 +96,11 @@ class ReplayRiskTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _run(self, signals):
-        with patch("tools.replay_recent._prev_close", return_value=100.0):
+        # 12-01 昨收=100（买单封顶口径不变）；12-02 昨收=95，使当日 93 相对昨收仅 -2.1%，
+        # 不触发 2026-12-22 新增的 R4 单日跌幅(≥6%)，从而保留本类对 R2 的验证意图。
+        def prev_close(cache, code, day=""):
+            return 95.0 if str(day)[:10] >= "2026-12-02" else 100.0
+        with patch("tools.replay_recent._prev_close", side_effect=prev_close):
             return replay(self.cfg, signals, self.frames, self.logger,
                           dry=True, store=self.store,
                           start="2026-12-01", end="2026-12-02")
@@ -133,6 +137,26 @@ class ReplayRiskTests(unittest.TestCase):
         """重放与实盘一致：风控 MA7 分支不触发（MA7 卖点走信号链）。"""
         result = self._run([self.buy])
         self.assertFalse(any(f.get("source") == "ma7_confirm" for f in result["fills"]))
+
+    def test_unfilled_buy_order_persists_as_cancelled(self):
+        """买单当日未触及限价 → 账本落 CANCELLED 订单，账户与成交不变（2026-12-22）。"""
+        unfilled = dict(self.buy)
+        unfilled["after_bars"] = [{"time": "2026-12-01 14:00:00", "low": 105.0,
+                                   "high": 105.0, "close": 105.0}]
+        # 昨收 95 < 信号价 100 → 三重封顶限价 97.85 < 100，后续 K 线最低 105 不触及
+        with patch("tools.replay_recent._prev_close", return_value=95.0):
+            result = replay(self.cfg, [unfilled], self.frames, self.logger,
+                            dry=True, store=self.store,
+                            start="2026-12-01", end="2026-12-02")
+        self.assertEqual(result["buys"], 0)
+        self.assertEqual(result["account"]["positions"], {})
+        orders = [o for o in self.store.load_orders()
+                  if o.idem_key == "300750|m60|2026-12-01 10:30:00|BUY"]
+        self.assertEqual(len(orders), 1)
+        self.assertEqual(orders[0].status, OrderStatus.CANCELLED)
+        self.assertEqual(orders[0].qty, 400)
+        self.assertAlmostEqual(orders[0].limit_price, 97.85, places=2)
+        self.assertEqual(orders[0].created_at, "2026-12-01 10:30:00")
 
 
 if __name__ == "__main__":

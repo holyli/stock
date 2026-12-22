@@ -19,6 +19,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pandas as pd
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from domains.matching.api import OrderStatus, Side  # noqa: E402
@@ -243,6 +245,192 @@ class LiveBackfillTests(unittest.TestCase):
             self.assertAlmostEqual(order.limit_price, 33.01, places=2)
         finally:
             tmp.cleanup()
+
+
+class SmallLossFilterTests(unittest.TestCase):
+    """反事实测算开关（2026-12-22 用户）：卖点小亏(<阈值)过滤不卖。
+
+    默认阈值 0 = 现行口径（所有卖点照常执行）；>0 时 0<亏损率<阈值 的卖点
+    过滤掉、继续持有；盈利或亏损≥阈值照常卖。
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="smallloss-test-")
+        self.store = OrderStore(Path(self.tmp.name))
+        self.logger = logging.getLogger("smallloss-test")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _run(self, price, cost=30.0, pct=0.0, symbol="002460"):
+        """预置持仓(成本 cost) + 一笔卖点(价 price)，跑 replay 返回 decisions/fills。"""
+        from unittest.mock import patch
+        sig = {
+            "code": symbol, "name": symbol, "period": "m60",
+            "bar_time": "2026-12-02 15:00:00", "day": "2026-12-02",
+            "signal": "SELL", "close": price, "open": price, "low": price,
+            "after_bars": [],
+            "next_bar": {"time": "2026-12-03 09:30:00", "open": price,
+                         "high": price, "low": price, "close": price},
+            "next_day_close": price, "next_day": "2026-12-03",
+        }
+        acc = Account(initial_cash=0.0, cash=0.0,
+                      positions={symbol: Position(
+                          symbol=symbol, qty=100, available=100,
+                          cost_price=cost, last_price=price)})
+        with patch("tools.replay_recent.Account", return_value=acc):
+            return replay(CFG, [sig], {}, self.logger, dry=True, store=self.store,
+                          start="2026-12-02", end="2026-12-03",
+                          filter_small_loss_pct=pct)
+
+    def test_default_no_filter(self):
+        """默认阈值 0：小亏卖点照常成交（现行口径不变）。"""
+        r = self._run(price=29.5, cost=30.0, pct=0.0)  # 亏损 1.67%
+        self.assertTrue([f for f in r["fills"] if f["side"] == "SELL"])
+        self.assertFalse([d for d in r["decisions"] if d.get("status") == "小亏过滤·不卖"])
+
+    def test_small_loss_filtered(self):
+        """阈值 2%：亏损 1.67% 的卖点被过滤，不成交。"""
+        r = self._run(price=29.5, cost=30.0, pct=0.02)
+        self.assertFalse([f for f in r["fills"] if f["side"] == "SELL"])
+        decs = [d for d in r["decisions"] if d.get("status") == "小亏过滤·不卖"]
+        self.assertEqual(len(decs), 1)
+        self.assertIn("1.67%", decs[0]["note"])
+
+    def test_profit_not_filtered(self):
+        """盈利卖点不过滤（price>cost），照常成交。"""
+        r = self._run(price=33.34, cost=30.0, pct=0.02)
+        self.assertTrue([f for f in r["fills"] if f["side"] == "SELL"])
+        self.assertFalse([d for d in r["decisions"] if d.get("status") == "小亏过滤·不卖"])
+
+    def test_big_loss_not_filtered(self):
+        """亏损≥阈值（认赔止损）不过滤，照常成交。"""
+        r = self._run(price=25.0, cost=30.0, pct=0.02)  # 亏损 16.7%
+        self.assertTrue([f for f in r["fills"] if f["side"] == "SELL"])
+        self.assertFalse([d for d in r["decisions"] if d.get("status") == "小亏过滤·不卖"])
+
+    def test_boundary_exactly_threshold_not_filtered(self):
+        """亏损恰好=阈值不算「小于」，不过滤（照常卖）。"""
+        r = self._run(price=29.4, cost=30.0, pct=0.02)  # 亏损恰好 2%
+        self.assertTrue([f for f in r["fills"] if f["side"] == "SELL"])
+
+
+class TPlus2SellTests(unittest.TestCase):
+    """反事实测算开关（2026-12-22 用户）：T+2 卖点锁仓。
+
+    买入当日(held=0)+下个交易日(held=1)都不卖，第3交易日(held>=2)起可卖。
+    信号 SELL 与风控 SELL 两处都生效；默认 False=现行口径。
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="tplus2-test-")
+        self.store = OrderStore(Path(self.tmp.name))
+        self.logger = logging.getLogger("tplus2-test")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _run(self, buy_date, day="2026-12-03", t2=True, t2_risk=None):
+        """预置持仓(buy_date) + 一笔卖点(信号日 day)，跑 replay。"""
+        from unittest.mock import patch
+        sig = {
+            "code": "002460", "name": "赣锋锂业", "period": "m60",
+            "bar_time": f"{day} 10:30:00", "day": day,
+            "signal": "SELL", "close": 33.34, "open": 33.34, "low": 33.34,
+            "after_bars": [{"time": f"{day} 11:00:00", "open": 33.3,
+                            "high": 33.4, "low": 33.2, "close": 33.3}],
+            "next_bar": {"time": f"{day} 09:30:00", "open": 33.34,
+                         "high": 33.34, "low": 33.34, "close": 33.34},
+            "next_day_close": 33.34, "next_day": day,
+        }
+        pos = Position(symbol="002460", qty=100, available=100,
+                       cost_price=30.0, last_price=33.34)
+        pos.buy_date = buy_date
+        acc = Account(initial_cash=0.0, cash=0.0, positions={"002460": pos})
+        with patch("tools.replay_recent.Account", return_value=acc):
+            return replay(CFG, [sig], {}, self.logger, dry=True, store=self.store,
+                          start=day, end=day, t_plus2_sell=t2, t_plus2_risk=t2_risk)
+
+    def test_t_plus2_risk_false_still_locks_signal(self):
+        """t_plus2_risk=False 只放行风控，信号卖点仍被 T+2 拦。"""
+        r = self._run(buy_date="2026-12-02", t2=True, t2_risk=False)
+        self.assertFalse([f for f in r["fills"] if f["side"] == "SELL"])
+        self.assertEqual(len([d for d in r["decisions"]
+                              if d.get("status") == "T+2锁仓·不卖"]), 1)
+
+    def test_default_t_plus1_unchanged(self):
+        """默认 T+1：次日(buy_date=12-02, signal=12-03)卖点照常成交。"""
+        r = self._run(buy_date="2026-12-02", t2=False)
+        self.assertTrue([f for f in r["fills"] if f["side"] == "SELL"])
+        self.assertFalse([d for d in r["decisions"] if d.get("status") == "T+2锁仓·不卖"])
+
+    def test_next_day_locked(self):
+        """T+2：买入次日(held=1)卖点被拦。"""
+        r = self._run(buy_date="2026-12-02", t2=True)
+        self.assertFalse([f for f in r["fills"] if f["side"] == "SELL"])
+        decs = [d for d in r["decisions"] if d.get("status") == "T+2锁仓·不卖"]
+        self.assertEqual(len(decs), 1)
+        self.assertIn("1 个交易日", decs[0]["note"])
+
+    def test_buy_day_locked(self):
+        """T+2：买入当日(held=0)卖点被拦（港股 T+0 场景：available>0）。"""
+        r = self._run(buy_date="2026-12-03", t2=True)
+        decs = [d for d in r["decisions"] if d.get("status") == "T+2锁仓·不卖"]
+        self.assertEqual(len(decs), 1)
+        self.assertIn("0 个交易日", decs[0]["note"])
+
+    def test_third_day_unlocked(self):
+        """T+2：第3交易日(held=2, buy_date=12-01)卖点放行成交。"""
+        r = self._run(buy_date="2026-12-01", t2=True)
+        self.assertTrue([f for f in r["fills"] if f["side"] == "SELL"])
+        self.assertFalse([d for d in r["decisions"] if d.get("status") == "T+2锁仓·不卖"])
+
+    def test_risk_sell_t2_lock_vs_bypass(self):
+        """风控卖点：T+2全滤时 held=1 被拦；t_plus2_risk=False 时照常成交。"""
+        from unittest.mock import patch
+        cfg = {"trade": {
+            "enabled": True,
+            "order": {"limit_pct": 0.002, "max_slip_pct": 0.01,
+                      "chase_prev_close_pct": 3.0, "min_buy_amount": 40000},
+            "lot_size": {"default": 100}, "fee": {},
+            "risk": {"stop_loss_pct": 6.0, "preclose_stop_pct": 4.0,
+                     "time_exit_days": 0, "trail_drawdown_pct": 0,
+                     "ma7_confirm": False},
+        }}
+        frames = {"m60": {"300750": pd.DataFrame([
+            {"time": "2026-12-01 10:30:00", "open": 100.0, "high": 100.0,
+             "low": 100.0, "close": 100.0},
+            {"time": "2026-12-02 10:30:00", "open": 93.0, "high": 93.0,
+             "low": 93.0, "close": 93.0},
+        ])}, "daily": {}}
+        # 买入 12-01@100，12-02 浮亏 7% > 6% → 风控止损，held=1
+        buy = {"code": "300750", "name": "宁德时代", "period": "m60",
+               "bar_time": "2026-12-01 10:30:00", "day": "2026-12-01",
+               "signal": "BUY", "close": 100.0, "open": 100.0, "low": 100.0,
+               "after_bars": [{"time": "2026-12-01 14:00:00", "low": 100.0,
+                               "high": 100.0, "close": 100.0}],
+               "next_bar": None, "next_day_close": None, "next_day": None}
+
+        def run(t2_risk):
+            tmp = tempfile.TemporaryDirectory(prefix="risk-t2-")
+            try:
+                with patch("tools.replay_recent._prev_close", return_value=100.0):
+                    return replay(cfg, [buy], frames, self.logger, dry=True,
+                                  store=OrderStore(Path(tmp.name)),
+                                  start="2026-12-01", end="2026-12-02",
+                                  t_plus2_sell=True, t_plus2_risk=t2_risk)
+            finally:
+                tmp.cleanup()
+
+        r_full = run(None)     # 跟随 t_plus2_sell=True → 风控被 T+2 拦
+        self.assertEqual(r_full["risk_exits"], 0)
+        self.assertTrue([d for d in r_full["decisions"]
+                         if d.get("status") == "T+2锁仓·不卖" and d.get("risk")])
+
+        r_bypass = run(False)  # 风控不受 T+2 约束 → 照常止损成交
+        self.assertEqual(r_bypass["risk_exits"], 1)
+        self.assertFalse([d for d in r_bypass["decisions"]
+                          if d.get("status") == "T+2锁仓·不卖" and d.get("risk")])
 
 
 if __name__ == "__main__":

@@ -186,28 +186,91 @@ class DailyPnlTests(unittest.TestCase):
         d = daily_pnl(self.store, closes=closes,
                       today_prices={"603259": 12.0},
                       as_of=date(2026, 12, 3))
-        # 无持仓日浮动为 0；12-01 持仓 100 × (10.0−9.5)
+        # 无持仓日浮动为 0；12-01 当日买入 100 股，基准=含费买入价 10.0，当日价 10.0 → 0
         self.assertEqual(d["2026-11-30"]["float"], 0.0)
-        self.assertEqual(d["2026-12-01"]["float"], 50.0)
-        # 12-02 卖出 50@11 − 成本 10×50 = 50；余仓 50 × (11.0−10.0) = 50
+        self.assertEqual(d["2026-12-01"]["float"], 0.0)
+        # 12-02 隔夜批次卖出 50@11，基准=昨收 10 → 已实现 50；余仓 50 隔夜 × (11−10) = 50
         self.assertEqual(d["2026-12-02"]["realized"], 50.0)
         self.assertEqual(d["2026-12-02"]["sells"], 1)
         self.assertEqual(d["2026-12-02"]["float"], 50.0)
         self.assertEqual(d["2026-12-02"]["total"], 100.0)
-        # 12-03 当日价用 last_price 12.0，昨收 11.0，持仓 100 股
+        # 12-03 隔夜 50×(12−11)=50 + 当日买入 50×(12−12)=0 → 浮动 50，合计 50
         self.assertEqual(d["2026-12-03"]["sells"], 0)
-        self.assertEqual(d["2026-12-03"]["float"], 100.0)
-        self.assertEqual(d["2026-12-03"]["total"], 100.0)
+        self.assertEqual(d["2026-12-03"]["float"], 50.0)
+        self.assertEqual(d["2026-12-03"]["total"], 50.0)
 
-    def test_daily_realized_matches_realized_total(self):
-        """按日已实现合计与 realized() 逐位一致。"""
+    def test_daily_realized_uses_avg_cost_baseline(self):
+        """已实现栏按买入平均价口径（与 realized() 一致），当日合计按昨收衔接浮动。"""
         self.store.append(_fill("b", Side.BUY, 100, 10.0, 0.0,
                                 "2026-12-01 10:00:00"))
-        self.store.append(_fill("s", Side.SELL, 100, 11.0, 0.0,
+        self.store.append(_fill("s", Side.SELL, 100, 13.0, 0.0,
                                 "2026-12-02 10:00:00"))
-        d = daily_pnl(self.store, as_of=date(2026, 12, 2))
-        self.assertAlmostEqual(d["2026-12-02"]["realized"],
-                               realized(self.store)["closed"][0]["pnl"], places=2)
+        closes = {"603259": {"2026-12-01": 11.0, "2026-12-02": 12.0}}
+        d = daily_pnl(self.store, closes=closes, as_of=date(2026, 12, 2))
+        # 已实现栏 = (卖出净价 13 − 买入平均价 10) × 100 = 300
+        self.assertEqual(d["2026-12-02"]["realized"], 300.0)
+        self.assertEqual(d["2026-12-02"]["sells"], 1)
+        self.assertEqual(realized(self.store)["closed"][0]["pnl"], 300.0)
+        # 当日合计 = 持仓浮动 0 + 卖出批次盈亏 (13−昨收 11)×100 = 200，两栏不要求相等
+        self.assertEqual(d["2026-12-02"]["total"], 200.0)
+
+    def test_same_day_buy_uses_fee_inclusive_price(self):
+        """当日买入批次以含费买入价为基准，不用昨收起算。"""
+        self.store.append(_fill("b", Side.BUY, 100, 10.0, 20.0,
+                                "2026-12-03 10:00:00"))
+        closes = {"603259": {"2026-12-02": 9.0, "2026-12-03": 12.0}}
+        d = daily_pnl(self.store, closes=closes, as_of=date(2026, 12, 3))
+        # 含费买入价 = (1000+20)/100 = 10.2；浮动 = 100×(12−10.2) = 180
+        self.assertAlmostEqual(d["2026-12-03"]["float"], 180.0, places=2)
+
+    def test_overnight_plus_same_day_batches(self):
+        """同标的既有隔夜持仓又当日加仓，两批各用各的基准价。"""
+        self.store.append(_fill("b1", Side.BUY, 100, 10.0, 0.0,
+                                "2026-12-01 10:00:00"))
+        self.store.append(_fill("b2", Side.BUY, 50, 13.0, 0.0,
+                                "2026-12-03 10:00:00"))
+        closes = {"603259": {"2026-12-02": 11.0, "2026-12-03": 14.0}}
+        d = daily_pnl(self.store, closes=closes,
+                      today_prices={"603259": 14.0},
+                      as_of=date(2026, 12, 3))
+        # 隔夜 100×(14−11)=300 + 当日买入 50×(14−13)=50 → 350
+        self.assertAlmostEqual(d["2026-12-03"]["float"], 350.0, places=2)
+
+    def test_fifo_partial_sell(self):
+        """FIFO 匹配卖出批次：先卖隔夜再卖当日买入，各用各的基准价。"""
+        self.store.append(_fill("b1", Side.BUY, 100, 10.0, 0.0,
+                                "2026-12-01 10:00:00"))
+        self.store.append(_fill("b2", Side.BUY, 50, 13.0, 0.0,
+                                "2026-12-03 09:00:00"))
+        self.store.append(_fill("s", Side.SELL, 120, 14.0, 0.0,
+                                "2026-12-03 10:00:00"))
+        closes = {"603259": {"2026-12-02": 11.0, "2026-12-03": 14.0}}
+        d = daily_pnl(self.store, closes=closes,
+                      today_prices={"603259": 14.0},
+                      as_of=date(2026, 12, 3))
+        # 已实现栏 = (卖出净价 14 − 买入平均价 11) × 120 = 360（加权平均成本）
+        self.assertAlmostEqual(d["2026-12-03"]["realized"], 360.0, places=2)
+        self.assertEqual(d["2026-12-03"]["sells"], 1)
+        # 日终余仓 30（当日买入批次），基准=买入价 13 → 30×(14−13)=30
+        self.assertAlmostEqual(d["2026-12-03"]["float"], 30.0, places=2)
+        # 当日合计 = 浮动 30 + 卖出批次 (隔夜 100×3 + 当日 20×1 = 320) = 350
+        self.assertAlmostEqual(d["2026-12-03"]["total"], 350.0, places=2)
+
+    def test_same_day_full_close_without_today_price(self):
+        """当日清仓卖出：无当日价、标的已不在持仓，已实现仍按买入平均价计入。"""
+        self.store.append(_fill("b", Side.BUY, 100, 10.0, 0.0,
+                                "2026-12-01 10:00:00"))
+        self.store.append(_fill("s", Side.SELL, 100, 13.0, 0.0,
+                                "2026-12-02 10:00:00"))
+        # 日线只到 12-01（昨收 11），无 12-02 当日价；清仓后 today_prices 为空
+        closes = {"603259": {"2026-11-30": 9.0, "2026-12-01": 11.0}}
+        d = daily_pnl(self.store, closes=closes, today_prices={},
+                      as_of=date(2026, 12, 2))
+        self.assertEqual(d["2026-12-02"]["realized"], 300.0)
+        self.assertEqual(d["2026-12-02"]["sells"], 1)
+        # 空仓日浮动为 0；合计 = 卖出批次 (13−昨收 11)×100 = 200
+        self.assertEqual(d["2026-12-02"]["float"], 0.0)
+        self.assertEqual(d["2026-12-02"]["total"], 200.0)
 
     def test_missing_price_marks_data_insufficient(self):
         """没有日线价时不伪造 0，浮动与合计返回 None。"""

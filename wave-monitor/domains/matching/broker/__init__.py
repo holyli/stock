@@ -52,6 +52,7 @@ class Order:
     filled_at: str = ""
     fee: float = 0.0
     note: str = ""                   # 拒单/撤单原因
+    risk_source: str = ""            # 风控卖点来源：stop/preclose/trail/time_exit/ma7_confirm（2026-12-22 看板标记用）
     # 分级撮合（2026-12-08）：成交价来源、已撮合次数、上次撮合时刻、重挂次数
     fill_source: str = ""            # quote=实时价撮合 / m1=分钟线回溯
     match_attempts: int = 0

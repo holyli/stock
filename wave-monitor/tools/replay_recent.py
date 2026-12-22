@@ -30,6 +30,7 @@ import argparse
 import json
 import logging
 import sys
+import uuid
 from datetime import date, datetime
 from pathlib import Path
 
@@ -296,12 +297,32 @@ def guard_clean_state(store: OrderStore) -> list[str]:
 def replay(cfg: dict, signals: list[dict], frames: dict, logger: logging.Logger,
            dry: bool = False, store: OrderStore | None = None,
            start: str = "", end: str = "",
-           backfill_close_round_m60_buy: bool = False) -> dict:
+           backfill_close_round_m60_buy: bool = False,
+           filter_small_loss_pct: float = 0.0,
+           t_plus2_sell: bool = False,
+           t_plus2_risk: bool | None = None) -> dict:
+    # t_plus2_sell：仅用于**反事实测算**（2026-12-22 用户）。
+    #   False（默认）= 现行口径（A股 T+1 / 港股 T+0）。
+    #   True 时改为 T+2：买入当日(held=0)与下个交易日(held=1)都不卖，
+    #   第 3 个交易日(held>=2)起才允许卖；信号 SELL 与风控 SELL 两处都生效。
+    #   正式重放绝不传 True，故此参数不影响任何生产行为。
+    # t_plus2_risk：仅用于**反事实测算**（2026-12-22 用户第二问）。
+    #   None（默认）= 跟随 t_plus2_sell（保持既有 T+2 全过滤口径）。
+    #   False = 信号卖点走 T+2 过滤，但**风控卖点不受 T+2 约束**（照常卖）。
+    #   True = 风控卖点也走 T+2 过滤。正式重放绝不传非 None，不影响生产。
     # backfill_close_round_m60_buy：仅用于**反事实测算**（2026-12-11 用户）。
     #   默认 False = 现行口径（m60 收盘轮买点次日不补单、直接不成交）。
     #   True 时让 m60 收盘轮买点走「日线买点次日补单」同构路径，其余一律不变。
     #   正常重放/正式重放绝不传 True，故此参数不影响任何生产行为。
+    # filter_small_loss_pct：仅用于**反事实测算**（2026-12-22 用户）。
+    #   0.0（默认）= 现行口径（所有卖点照常执行）。
+    #   >0（如 0.02）时，卖点价相对持仓成本处于「小亏」(0 < 亏损率 < 阈值)
+    #   则过滤掉不卖、继续持有；盈利或亏损≥阈值照常卖。
+    #   信号 SELL 与风控 SELL 两处都生效，保证对比口径公平。
+    #   正式重放绝不传 >0，故此参数不影响任何生产行为。
     trader_cfg = cfg.get("trade") or {}
+    # T+2 是否作用于风控卖点：None 跟随 t_plus2_sell，否则用显式值
+    t2_risk_on = t_plus2_sell if t_plus2_risk is None else t_plus2_risk
     # dry 用临时目录的账本，彻底不碰真实 data/paper_*.json(l)；"不用落盘"由此保证
     store = store or OrderStore()
     # ★ 防污染双保险（2026-12-10）：即使调用方绕过 main()，直接调 replay(dry=False)
@@ -320,6 +341,32 @@ def replay(cfg: dict, signals: list[dict], frames: dict, logger: logging.Logger,
     #   - flows() 的 base_cash 读账本 initial_cash=0 → injection 从 0 起算。
     acc = Account(initial_cash=0.0, cash=0.0, positions={})
     broker = PaperBroker(acc, store, fee_cfg=trader_cfg.get("fee") or {}, logger=logger)
+
+    def is_small_loss(px: float, cost: float) -> bool:
+        """卖点价相对成本处于「小亏」(0<亏损率<阈值) → True（过滤掉不卖）。
+
+        盈利(px>=cost)或亏损≥阈值(认赔止损)都返回 False，照常卖。
+        filter_small_loss_pct<=0 时恒 False（现行口径，不影响生产）。
+        """
+        if filter_small_loss_pct <= 0 or cost <= 0 or px >= cost:
+            return False
+        loss = (cost - px) / cost
+        return 0 < loss < filter_small_loss_pct
+
+    def is_t_plus2_locked(pos, day_str: str) -> bool:
+        """T+2 锁仓：买入当日(held=0)/下个交易日(held=1) → True（拦下不卖）。
+
+        第三个交易日(held>=2)起放行。不启用时恒 False（现行口径）。
+        注意独立于 available：港股 T+0 当日 available>0 也要被 T+2 拦下。
+        """
+        if not t_plus2_sell:
+            return False
+        try:
+            held = trading_days_since(pos.buy_date, date.fromisoformat(day_str),
+                                      lambda d: market_open_on(d, market_of(pos.symbol)))
+        except (ValueError, TypeError):
+            return False
+        return held < 2
 
     names = {str(s["code"]): str(s.get("name") or s["code"])
              for s in (cfg.get("symbols") or []) if isinstance(s, dict)}
@@ -341,7 +388,25 @@ def replay(cfg: dict, signals: list[dict], frames: dict, logger: logging.Logger,
             "pos_qty": pos.qty if pos else 0,
             "cost": round(pos.cost_price, 4) if pos else 0.0,
             "at": at, "order_at": order.created_at, "slot_ts": slot_ts,
+            # 2026-12-22：风控来源标到看板（对齐实盘 order.risk_source）
+            "risk_source": getattr(order, "risk_source", ""),
         })
+
+    def record_unfilled_order(symbol: str, side: Side, qty: int, limit: float,
+                              created_at: str, sig: dict, price: float,
+                              status: OrderStatus, note: str) -> None:
+        """未成交/撤单挂单也落盘账本（2026-12-22 用户要求）。
+
+        此前只有成交分支调用 store.append，重放账本全为 FILLED，看板无法
+        识别「挂单中/当日未成交」；未成交订单不改账户与净值，仅补流水。
+        """
+        order = Order(order_id=uuid.uuid4().hex[:12], symbol=symbol, side=side,
+                      qty=qty, limit_price=limit, created_at=created_at,
+                      bar_time=sig["bar_time"], period=sig["period"],
+                      signal_price=price,
+                      idem_key=f"{symbol}|{sig['period']}|{sig['bar_time']}|{side.value}",
+                      status=status, note=note)
+        store.append(order)
 
     # ★ 风控卖点（2026-12-10 补齐）：实盘每轮扫描结束都会执行
     #   main.py → on_scan_end → _risk_exits → sell_rules.evaluate_risk，
@@ -397,6 +462,9 @@ def replay(cfg: dict, signals: list[dict], frames: dict, logger: logging.Logger,
                 buy_price_today=None, buy_qty_today=0, market=market,
                 buy_date=pos.buy_date,
                 peak_price=(pos.peak_price if pos.buy_date else 0.0),
+                # 2026-12-22：R4 单日跌幅分支用昨收（对齐实盘 risk_engine：
+                # 有买点日才传昨收，取不到返回 0 → 该分支自动跳过）。
+                prev_close=(_prev_close(cache, symbol, day) if pos.buy_date else 0.0),
                 held_trading_days=held,
                 # MA7 与实盘一致：on_scan_end 收到的 frames 是原始 OHLCV（无
                 # ma7/cross_down 列），风控 MA7 分支实际不触发；MA7 卖点已由
@@ -405,6 +473,30 @@ def replay(cfg: dict, signals: list[dict], frames: dict, logger: logging.Logger,
             )
             decision = evaluate_risk(ctx, sell_cfg)
             if decision is None:
+                continue
+            # ★ 反事实测算：T+2 锁仓（买入当日+次日 held<2 不卖）
+            #   t2_risk_on=None 时跟随 t_plus2_sell；显式 False 则风控不受 T+2 约束。
+            if t2_risk_on and held < 2:
+                decisions.append({
+                    "code": symbol, "name": names.get(symbol, symbol),
+                    "period": "m60", "bar": slot_ts, "day": day,
+                    "signal": "SELL", "close": live, "status": "T+2锁仓·不卖",
+                    "note": (f"风控卖点但买入后仅 {held} 个交易日(<2) → "
+                             f"T+2 锁仓不卖"),
+                    "ma7": None, "limit": None, "risk": True,
+                })
+                continue
+            # ★ 反事实测算：风控卖点小亏(<阈值)过滤，与信号卖点同口径
+            if is_small_loss(live, pos.cost_price):
+                loss = (pos.cost_price - live) / pos.cost_price * 100
+                decisions.append({
+                    "code": symbol, "name": names.get(symbol, symbol),
+                    "period": "m60", "bar": slot_ts, "day": day,
+                    "signal": "SELL", "close": live, "status": "小亏过滤·不卖",
+                    "note": (f"风控卖点(live {live:.3f}) 相对成本 {pos.cost_price:.3f} "
+                             f"亏损 {loss:.2f}% < {filter_small_loss_pct*100:.0f}% → 过滤不卖"),
+                    "ma7": None, "limit": None, "risk": True,
+                })
                 continue
             idem = f"{symbol}|RISK|{day}"
             prev = risk_orders.get(idem)
@@ -418,7 +510,8 @@ def replay(cfg: dict, signals: list[dict], frames: dict, logger: logging.Logger,
                           qty=decision.qty, limit_price=limit,
                           created_at=slot_ts, bar_time=slot_ts, period="m60",
                           signal_price=live, idem_key=idem,
-                          note=f"回放·风控卖出·{decision.source}")
+                          note=f"回放·风控卖出·{decision.source}",
+                          risk_source=decision.source)
             broker.submit(order)
             # 实盘 match_instant：限价 = 实时价×(1-limit_pct) < 实时价 → 立即成交
             status, fill_price, fill_time = judge_fill_timed(
@@ -439,6 +532,7 @@ def replay(cfg: dict, signals: list[dict], frames: dict, logger: logging.Logger,
                     "status": f"风控卖出·{decision.source}",
                     "note": decision.reason, "ma7": None,
                     "risk": True, "source": decision.source,
+                    "risk_source": decision.source,
                 }
                 decisions.append(recv)
                 by_slot.setdefault(slot_ts, []).append(recv)
@@ -512,6 +606,11 @@ def replay(cfg: dict, signals: list[dict], frames: dict, logger: logging.Logger,
                 limit = buy_limit(n_open, price, price, cfg, market)
                 recv["limit"] = limit
                 if n_low > limit:
+                    record_unfilled_order(
+                        code, Side.BUY, buy_qty(lot, min_amt, n_open), limit,
+                        f"{next_day} 09:35:00", sig, price,
+                        OrderStatus.CANCELLED,
+                        "回放·次日补单未触及限价，撤单")
                     recv["status"] = f"次日补单未成交（次日最低 {n_low:.2f} > 限价 {limit:.2f}）"
                     recv["note"] = (f"日线买点收盘后产生，次日 {next_day} 补单，"
                                     f"但当日最低 {n_low:.2f} 未回落到限价 {limit:.2f}，不成交")
@@ -563,6 +662,11 @@ def replay(cfg: dict, signals: list[dict], frames: dict, logger: logging.Logger,
                 limit = buy_limit(n_open, price, price, cfg, market)
                 recv["limit"] = limit
                 if n_low > limit:
+                    record_unfilled_order(
+                        code, Side.BUY, buy_qty(lot, min_amt, n_open), limit,
+                        f"{next_day} 09:35:00", sig, price,
+                        OrderStatus.CANCELLED,
+                        "回放·次日补单未触及限价，撤单")
                     recv["status"] = f"次日补单未成交（次日最低 {n_low:.2f} > 限价 {limit:.2f}）"
                     recv["note"] = (f"收盘轮 m60 买点，次日 {next_day} 补单，"
                                     f"但当日最低 {n_low:.2f} 未回落到限价 {limit:.2f}，不成交")
@@ -600,6 +704,10 @@ def replay(cfg: dict, signals: list[dict], frames: dict, logger: logging.Logger,
                 if status == "CANCELLED":
                     lows = [b.get("low") for b in (sig.get("after_bars") or [])]
                     low_txt = min(lows) if lows else "N/A"
+                    record_unfilled_order(
+                        code, Side.BUY, qty, limit, slot_ts, sig, price,
+                        OrderStatus.CANCELLED,
+                        "回放·信号确认后挂单未触及限价，收盘撤单")
                     recv["status"] = ("收盘撤单·未成交"
                                       f"（限价 {limit:.2f}，信号确认价 {price:.2f}，"
                                       f"当日最低 {low_txt} > 限价）")
@@ -637,6 +745,26 @@ def replay(cfg: dict, signals: list[dict], frames: dict, logger: logging.Logger,
                     recv["status"] = "T+1限制，跳过"    # 全冻结：当日买入不可卖
                 else:
                     recv["status"] = "无持仓"
+                decisions.append(recv)
+                by_slot.setdefault(slot_ts, []).append(recv)
+                continue
+            # ★ 反事实测算：卖点价相对成本小亏(<阈值) → 过滤不卖、继续持有。
+            #   盈利或亏损≥阈值照常卖。默认阈值 0 时 is_small_loss 恒 False。
+            if is_small_loss(price, pos.cost_price):
+                loss = (pos.cost_price - price) / pos.cost_price * 100
+                recv["status"] = "小亏过滤·不卖"
+                recv["note"] = (f"卖点价 {price:.3f} 相对成本 {pos.cost_price:.3f} "
+                                f"亏损 {loss:.2f}% < {filter_small_loss_pct*100:.0f}% → 过滤不卖")
+                decisions.append(recv)
+                by_slot.setdefault(slot_ts, []).append(recv)
+                continue
+            # ★ 反事实测算：T+2 锁仓——买入当日(held=0)+下个交易日(held=1)
+            #   都不卖，第 3 个交易日起才可卖。独立于 available（港股 T+0 也拦）。
+            if is_t_plus2_locked(pos, day):
+                held = trading_days_since(pos.buy_date, date.fromisoformat(day),
+                                          lambda d: market_open_on(d, market_of(code)))
+                recv["status"] = "T+2锁仓·不卖"
+                recv["note"] = (f"买入后仅 {held} 个交易日(<2)，T+2 锁仓不卖、继续持有")
                 decisions.append(recv)
                 by_slot.setdefault(slot_ts, []).append(recv)
                 continue
@@ -704,6 +832,10 @@ def replay(cfg: dict, signals: list[dict], frames: dict, logger: logging.Logger,
             # m60 标的 next_bar 是次日第一根 m60 K 线，需把当日全部 m60 K 线的高低点纳入；
             # 这里先用首根 K 线（与「9:35 补单窗口」一致，避免跨天后视）。
             if nb is None or next_day is None:
+                record_unfilled_order(
+                    code, Side.SELL, avail, s_limit, slot_ts, sig, price,
+                    OrderStatus.SUBMITTED,
+                    "回放·当日未触及挂单中，窗口内无次日K线，无法补单")
                 recv["status"] = "挂单中·待次日补单（无次日数据）"
                 recv["note"] = (f"限价 {s_limit:.3f} 当日未触及挂单中，"
                                 "窗口内无次日K线，无法补单")
@@ -719,6 +851,10 @@ def replay(cfg: dict, signals: list[dict], frames: dict, logger: logging.Logger,
                 recv["limit"] = s_limit
             if n_high < s_limit:
                 # 次日盘中最高都没到限价 → 补单不成交，保持挂单中
+                record_unfilled_order(
+                    code, Side.SELL, avail, s_limit, slot_ts, sig, price,
+                    OrderStatus.SUBMITTED,
+                    "回放·当日及次日补单均未触及限价，保持挂单中")
                 recv["status"] = "挂单中·次日补单未成交"
                 recv["note"] = (f"当日限价 {s_limit:.3f} 未触及；次日 {next_day} "
                                 f"盘中最高 {n_high:.3f} 仍低于限价，补单未成交")
