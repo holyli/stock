@@ -125,6 +125,19 @@ market_trend:
     - {code: hkHSI, name: 恒生指数, market: hk, benchmark: hkHSI}
     - {code: hkHSTECH, name: 恒生科技指数, market: hk, benchmark: hkHSI}
 
+industry_trend:
+  enabled: true
+  daily_bars: 300          # 板块日线约 15 个月（增量缓存，命中 0 请求）
+  benchmark: sh000001      # 相对强弱基准（上证指数）
+  top_industries: 6        # 最强行业 Tab 展示数量
+  themes:                  # 六大主题 → westock 实测板块 pt 码
+    - {name: 半导体, code: pt01801081}
+    - {name: 券商, code: pt02003711}
+    - {name: 保险, code: pt01801194}
+    - {name: 创新药, code: pt02131362}
+    - {name: 人形机器人, code: pt02GN2238}
+    - {name: 鸿蒙, code: pt02101423}
+
 periods:
   # 日线与 60 分钟彻底分离；定时全部优先 WorkBuddy automation 驱动， 3分钟后用launchd兜底
   #   60 分钟：交易日 10:45 / 11:45 / 14:15 / 16:45

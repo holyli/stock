@@ -992,9 +992,10 @@ def render_board() -> Path:
     # 取 day_line 与样式，任一失败都不影响看板主结构。
     try:
         from domains.market_trend.api import day_line as _mt_day_line, DAY_STYLE as _mt_day_style
-        trend_style = _mt_day_style
+        from domains.industry_trend.api import tabs_html as _it_tabs_html, DAY_STYLE as _it_day_style
+        trend_style = _mt_day_style + _it_day_style
     except Exception:  # noqa: BLE001 - 总结块不影响看板主结构
-        _mt_day_line, trend_style = None, ""
+        _mt_day_line, _it_tabs_html, trend_style = None, None, ""
     positions_block = _positions_block(trade_data)
     history_block = _history_block(trade_data)
     pending_line = _pending_line(_live_pending())
@@ -1116,9 +1117,10 @@ def render_board() -> Path:
 
         table = ('<table class="runs"><thead><tr><th>时间</th><th>事件</th></tr></thead>'
                  '<tbody>' + "".join(_run_row(r) for r in runs) + '</tbody></table>')
-        # 收盘市场总结：当日快照内嵌到该交易日详情块，历史每天各自保留（互不覆盖）
+        # 收盘市场总结：当日三 Tab 快照内嵌到该交易日详情块，历史每天各自保留（互不覆盖）
         try:
-            mt_line = _mt_day_line(d) if _mt_day_line else ""
+            t1 = _mt_day_line(d) if _mt_day_line else ""
+            mt_line = _it_tabs_html(d, t1) if _it_tabs_html else t1
         except Exception:  # noqa: BLE001 - 单日总结失败不影响该日扫描记录
             mt_line = ""
         blocks.append(f'<section class="day">{head}{mt_line}{table}</section>')

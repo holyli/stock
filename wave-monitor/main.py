@@ -315,6 +315,12 @@ def _scan(cfg: dict, logger: logging.Logger, symbols: list[dict],
             run_daily(cfg, logger)
         except Exception as exc:  # noqa: BLE001 - 总结失败不影响扫描/推送/账本
             logger.warning("收盘市场总结生成失败：%s", exc)
+        if (cfg.get("industry_trend") or {}).get("enabled"):
+            try:
+                from domains.industry_trend.api import run_daily as run_industry_daily
+                run_industry_daily(cfg, logger)
+            except Exception as exc:  # noqa: BLE001 - 行业强弱失败不影响主扫描
+                logger.warning("行业强弱/三Tab总结生成失败：%s", exc)
     scan_log.record_run(items, pushed, failures, period_filter,
                         fills=fills, pending=pending)
     logger.info("本次结果已记入看板：output/扫描看板.html")

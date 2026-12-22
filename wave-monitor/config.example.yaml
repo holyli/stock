@@ -86,6 +86,19 @@ market_trend:
     - {code: hkHSI, name: 恒生指数, market: hk, benchmark: hkHSI}
     - {code: hkHSTECH, name: 恒生科技指数, market: hk, benchmark: hkHSI}
 
+industry_trend:
+  enabled: true
+  daily_bars: 300
+  benchmark: sh000001
+  top_industries: 6
+  themes:
+    - {name: 半导体, code: pt01801081}
+    - {name: 券商, code: pt02003711}
+    - {name: 保险, code: pt01801194}
+    - {name: 创新药, code: pt02131362}
+    - {name: 人形机器人, code: pt02GN2238}
+    - {name: 鸿蒙, code: pt02101423}
+
 periods:
   # 两个周期彻底分离：60 分钟按盘中时点跑，日线 18:30 单独跑一次，互不代取行情
   m60:
