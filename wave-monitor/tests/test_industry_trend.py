@@ -134,6 +134,18 @@ class SourceCacheTests(unittest.TestCase):
         self.assertEqual(r["up"], 60)
         self.assertEqual(r["down"], 40)
 
+    def test_parse_single_code_kline_without_code_column(self):
+        """westock 单码查询不带 code 列，须用 fallback_code 补齐，否则单只增量永不刷新。"""
+        text = (
+            "| date | open | last | high | low | volume | amount | exchange | change_pct |\n"
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
+            "| 2026-12-22 | 554.52 | 548.74 | 554.53 | 546.69 | 50182058 | 21928860000 | 1.94 | -1.33 |\n"
+        )
+        out = source._parse_kline(text, fallback_code="pt02311023")
+        self.assertIn("pt02311023", out)
+        self.assertEqual(len(out["pt02311023"]), 1)
+        self.assertAlmostEqual(float(out["pt02311023"]["close"].iloc[0]), 548.74)
+
     def test_ranking_replay_reads_only_day_cache(self):
         with tempfile.TemporaryDirectory() as td:
             with mock.patch.object(source, "RANKING_DIR", Path(td)), \

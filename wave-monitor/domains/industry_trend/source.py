@@ -94,8 +94,13 @@ def _prev_weekday(day: date) -> date:
     return d
 
 
-def _parse_kline(stdout: str) -> dict[str, pd.DataFrame]:
-    """解析 westock kline Markdown 表，按 code 拆回。"""
+def _parse_kline(stdout: str, fallback_code: str | None = None) -> dict[str, pd.DataFrame]:
+    """解析 westock kline Markdown 表，按 code 拆回。
+
+    ★ 实测：多码批量返回带 `code` 列，但**单码查询不带 `code` 列**。
+      增量缓存常出现「仅 1 只待取」，此时须用 fallback_code 补齐，
+      否则单码刷新永远解析为空、该板块缓存永不更新。
+    """
     rows, header = [], None
     for line in stdout.splitlines():
         s = line.strip()
@@ -115,7 +120,9 @@ def _parse_kline(stdout: str) -> dict[str, pd.DataFrame]:
     for col in ("code", "date", "open", "last", "high", "low", "volume", "amount",
                 "exchange", "change_pct"):
         if col not in df.columns:
-            df[col] = None
+            df[col] = fallback_code if col == "code" else None
+    if fallback_code and df["code"].isna().any():
+        df["code"] = df["code"].fillna(fallback_code)
     df = df.rename(columns={"date": "time", "last": "close"})
     df["time"] = pd.to_datetime(df["time"], errors="coerce")
     for c in ("open", "high", "low", "close", "volume", "amount", "exchange", "change_pct"):
@@ -172,7 +179,9 @@ def fetch_klines(codes: list[str], bars: int, cfg: dict,
             if proc.returncode != 0 or "error_type=2" in proc.stdout or "服务限频" in proc.stdout:
                 logger.warning("行业强弱：取数限频/失败，改用缓存")
                 break
-            for code, frame in _parse_kline(proc.stdout).items():
+            parsed = _parse_kline(proc.stdout,
+                                  fallback_code=chunk[0] if len(chunk) == 1 else None)
+            for code, frame in parsed.items():
                 if code in pending:
                     c0, _e0, cached = pending[code]
                     out[code] = cache.merge(code, frame, bars, cached)

@@ -93,7 +93,7 @@ industry_trend:
   top_industries: 6
   themes:
     - {name: 半导体, code: pt01801081}
-    - {name: 券商, code: pt02003711}
+    - {name: 地产, code: pt02311023}
     - {name: 保险, code: pt01801194}
     - {name: 创新药, code: pt02131362}
     - {name: 人形机器人, code: pt02GN2238}

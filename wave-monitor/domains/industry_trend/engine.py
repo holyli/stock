@@ -6,7 +6,7 @@ import pandas as pd
 
 DEFAULT_THEMES = [
     {"name": "半导体", "code": "pt01801081", "chain": "设备/材料/制造/设计/封测"},
-    {"name": "券商", "code": "pt02003711", "chain": "头部/互联网/中小券商"},
+    {"name": "地产", "code": "pt02311023", "chain": "开发/商业地产/地产服务"},
     {"name": "保险", "code": "pt01801194", "chain": "五大保险权重"},
     {"name": "创新药", "code": "pt02131362", "chain": "创新药/CXO/器械"},
     {"name": "人形机器人", "code": "pt02GN2238", "chain": "整机/减速器/丝杠/执行器/传感器"},
