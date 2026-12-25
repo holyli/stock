@@ -39,12 +39,20 @@ class PendingSignals:
     # ------------------------------------------------------------ 写入
 
     def add(self, symbol: str, period: str, bar_time: str, signal: str,
-            close: float) -> bool:
-        """写入一条待补单信号。返回是否真正新增（重复则 False）。"""
+            close: float, *, force_backfill: bool = False,
+            reason: str = "") -> bool:
+        """写入一条待补单信号。返回是否真正新增（重复则 False）。
+
+        2026-12-25：`force_backfill=True`（收盘日K上影线补单）时，即使同
+        idem_key 已有普通暂存记录，也追加一条同 key 的强制补单记录覆盖它
+        （`load()` 按 idem_key 去重取最后一条）。次日补单据此绕过当日卖单
+        的幂等拦截，确保「不管是否已有挂出卖单」都能执行。
+        """
         idem = f"{symbol}|{period}|{bar_time}|{signal}"
-        # 先查重：已存在同 idem_key 则跳过
-        for rec in self.load():
-            if rec.get("idem_key") == idem:
+        existing = {rec.get("idem_key"): rec for rec in self.load()}
+        old = existing.get(idem)
+        if old is not None:
+            if not (force_backfill and not old.get("force_backfill")):
                 return False
         # signal_date：信号所属交易日（bar_time 的日期部分），用于补单时过滤过期
         signal_date = str(bar_time)[:10]
@@ -58,6 +66,10 @@ class PendingSignals:
             "signal_date": signal_date,
             "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
+        if force_backfill:
+            rec["force_backfill"] = True
+            rec["reason"] = reason or "upper_shadow"
+            rec["base_idem"] = idem
         with self._lock:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self.path.open("a", encoding="utf-8") as fh:

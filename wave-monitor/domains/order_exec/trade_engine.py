@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import subprocess
@@ -19,6 +20,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from domains.candle_shadow.api import load_shadow_config, shadow_at
 from domains.matching.broker import Fill, Order, OrderStatus, Side
 from domains.notify.notifier import Notifier
 from domains.matching.broker.paper import PaperBroker
@@ -137,6 +139,9 @@ class TradeEngine:
 
         self.store = store or OrderStore()   # 允许注入，便于测试隔离
         self.pending = PendingSignals()      # 交易时段外信号暂存（次日 9:35 补单）
+        # 2026-12-25：当日 SELL 卖点内存缓存（收盘后统一判上影线补单用）
+        self._today_sell_signals: dict[str, dict] = {}
+        self._shadow_cfg = load_shadow_config()
         self.notifier = Notifier(cfg, self.logger)
         self.names = {str(s["code"]): str(s.get("name") or s["code"])
                       for s in (cfg.get("symbols") or []) if isinstance(s, dict)}
@@ -203,7 +208,8 @@ class TradeEngine:
             self._signal_key(str(symbol), str(period), str(bar_time), str(signal)), "")
 
     def on_signal(self, payload: dict, bar_time: str, *,
-                  bypass_window: bool = False) -> Order | None:
+                  bypass_window: bool = False,
+                  force_backfill: bool = False) -> Order | None:
         """信号命中时的处理（2026-12-09 用户改：卖点出现立刻挂单）。
 
         BUY：正常下买单。
@@ -214,6 +220,8 @@ class TradeEngine:
 
         bypass_window: True 时跳过下单时段检查（用于 --trade-only 补单模式，
                        次日开盘前 9:25 执行昨收信号）。
+        force_backfill: True 表示「收盘日K上影线强制补单」，使用独立幂等键，
+                       绕过当日卖单的幂等拦截（2026-12-25 用户口径）。
         """
         symbol = str(payload.get("symbol") or "")
         signal = str(payload.get("signal") or "")
@@ -230,8 +238,17 @@ class TradeEngine:
         self._scan_signals[symbol] = signal    # 风控用它排除"同日有买点"的标的
 
         # SELL：卖点出现立刻挂单（2026-12-09 用户改）
+        # 同时记住当日卖点，供收盘后判「日K上影线 → 次日强制补单」（2026-12-25）
         if signal == "SELL":
-            return self._on_sell_signal(payload, bar_time, bypass_window=bypass_window)
+            if not bypass_window and str(bar_time)[:10] == self._today_str():
+                self._today_sell_signals[symbol] = {
+                    "period": str(payload.get("period") or ""),
+                    "bar_time": str(bar_time),
+                    "close": float(payload.get("close") or 0),
+                }
+            return self._on_sell_signal(payload, bar_time,
+                                        bypass_window=bypass_window,
+                                        force_backfill=force_backfill)
 
         # BUY：走原有下单逻辑
         return self._on_buy_signal(payload, bar_time, bypass_window=bypass_window)
@@ -349,7 +366,8 @@ class TradeEngine:
         return order
 
     def _on_sell_signal(self, payload: dict, bar_time: str, *,
-                        bypass_window: bool = False) -> Order | None:
+                        bypass_window: bool = False,
+                        force_backfill: bool = False) -> Order | None:
         """SELL 信号立即下卖单（2026-12-09 用户改，对称于 _on_buy_signal）。
 
         卖点出现就立刻挂单，不再等 MA7 确认一根。挂单价 = 实时价 × (1 - limit_pct)
@@ -384,7 +402,11 @@ class TradeEngine:
                 symbol, "-".join(self._window_of(symbol) or ()))
             self.set_signal_note(payload, bar_time, "SELL", "待次日补单")
             return None
+        # 2026-12-25：收盘日K上影线补单使用独立幂等键，确保即使当日已挂出/成交
+        # 卖单也能在次日执行补单，且不与当日卖单共用同一订单槽。
         idem = f"{symbol}|{period}|{bar_time}|SELL"
+        if force_backfill:
+            idem += "|UPPER_SHADOW"
 
         exists = self.store.find_by_idem(idem)
         # 已撤销/被拒的订单允许重下（撤单重试靠这个口子）
@@ -465,16 +487,22 @@ class TradeEngine:
     # 在补单时挡住重复下单。
 
     def _stash_pending(self, symbol: str, period: str, bar_time: str,
-                       signal: str, close: float) -> None:
-        """把一条交易时段外的信号写入补单文件。"""
+                       signal: str, close: float, *,
+                       force_backfill: bool = False,
+                       reason: str = "") -> bool:
+        """把一条交易时段外的信号写入补单文件，返回是否新增/升级。"""
         try:
-            added = self.pending.add(symbol, period, bar_time, signal, close)
+            added = self.pending.add(symbol, period, bar_time, signal, close,
+                                     force_backfill=force_backfill, reason=reason)
             if added:
                 self.logger.info(
-                    "补单暂存 %s %s %s %s @ %.2f（待 9:35 执行）",
-                    symbol, period, signal, bar_time, close)
+                    "补单暂存 %s %s %s %s @ %.2f（待 9:35 执行%s）",
+                    symbol, period, signal, bar_time, close,
+                    "·上影线强制补单" if force_backfill else "")
+            return added
         except Exception as exc:  # noqa: BLE001 - 补单暂存失败不阻断扫描
             self.logger.warning("补单暂存失败 %s %s: %s", symbol, period, exc)
+            return False
 
     def backfill_pending(self, *, dry: bool = False) -> list[dict]:
         """补单：读补单文件，**只补上一交易日的单，补完清空文件**（2026-12-09 用户口径）。
@@ -530,15 +558,18 @@ class TradeEngine:
                 out.append({"symbol": symbol, "period": period, "signal": signal,
                             "bar_time": bar_time, "idem": idem, "status": "skip_m60_buy"})
                 continue
+            force = bool(rec.get("force_backfill"))
             if dry:
                 out.append({"symbol": symbol, "period": period, "signal": signal,
                             "bar_time": bar_time, "idem": idem, "status": "dry"})
                 continue
+            if force:
+                self._cancel_prev_sell_for_backfill(symbol, idem, signal_date)
             try:
                 self.on_signal(
                     {"symbol": symbol, "period": period, "signal": signal,
                      "close": close, "time": bar_time}, bar_time,
-                    bypass_window=True)
+                    bypass_window=True, force_backfill=force)
                 out.append({"symbol": symbol, "period": period, "signal": signal,
                             "bar_time": bar_time, "idem": idem, "status": "done"})
             except Exception as exc:  # noqa: BLE001 - 单条失败不影响其他
@@ -559,6 +590,112 @@ class TradeEngine:
             self.logger.info("补单[dry]：%d 条（不清空文件）", len(out))
         return out
 
+    def _cancel_prev_sell_for_backfill(self, symbol: str, idem: str,
+                                       signal_date: str) -> None:
+        """上影线强制补单前撤销该标的昨日在挂的 SELL 单，避免重复挂单/重复卖出。"""
+        keys = {idem, f"{idem}|UPPER_SHADOW"}
+        for o in self.store.open_orders():
+            if o.symbol != symbol or o.side != Side.SELL:
+                continue
+            if str(o.created_at)[:10] != signal_date or o.idem_key not in keys:
+                continue
+            self.broker.cancel(o, "上影线补单：撤销上一交易日未成交卖单")
+            self.store.append(o)
+            self.logger.info("上影线补单：撤销昨日未成交卖单 %s %s", symbol, o.order_id)
+
+    def _today_sell_events(self) -> dict[str, dict]:
+        """当日产生过的 SELL 卖点：内存缓存 + scan_history 合并（按 symbol）。"""
+        today = self._today_str()
+        events: dict[str, dict] = {
+            sym: ev for sym, ev in self._today_sell_signals.items()
+            if str(ev.get("bar_time") or "")[:10] == today
+        }
+        hist = PROJECT_DIR / "logs" / "scan_history.jsonl"
+        try:
+            if hist.exists():
+                for line in hist.read_text(encoding="utf-8").splitlines():
+                    line = line.strip()
+                    if not line or f'"{today}"' not in line:
+                        continue
+                    rec = json.loads(line)
+                    if rec.get("date") != today:
+                        continue
+                    for it in rec.get("items") or []:
+                        if it.get("signal") != "SELL":
+                            continue
+                        bar = str(it.get("bar") or "")
+                        sym = str(it.get("code") or "")
+                        if bar[:10] != today or not sym:
+                            continue
+                        events[sym] = {
+                            "period": str(it.get("period") or ""),
+                            "bar_time": bar,
+                            "close": float(it.get("close") or 0),
+                        }
+        except Exception as exc:  # noqa: BLE001 - scan_history 不可读不阻断登记
+            self.logger.warning("读取当日卖点记录失败: %s", exc)
+        return events
+
+    def register_upper_shadow_backfills(self,
+                                        frames: dict | None = None) -> list[dict]:
+        """收盘后日K上影线卖点补单登记（2026-12-25 用户口径）。
+
+        全部满足才写入补单文件：
+        1. 当日产生过 SELL 卖点（m60 / daily 均可，盘中或收盘轮）；
+        2. 标的所属市场当日已收盘；
+        3. 收盘后的当日日K线为显著上影线（domains/candle_shadow 口径）；
+        4. 当前有持仓（T+1 冻结允许，次日解冻可卖）；
+        5. 不检查是否已有挂出卖单——已有也登记，次日以独立幂等键执行补单。
+        """
+        out: list[dict] = []
+        if not self.enabled or self.dry_run:
+            return out
+        today = self._today_str()
+        events = self._today_sell_events()
+        if not events:
+            return out
+        daily_batch = (frames or {}).get("daily") or {}
+        from domains.data_feed.api import KlineCache
+        cache = KlineCache()
+        for symbol, ev in events.items():
+            if self.symbols and symbol not in self.symbols:
+                continue
+            if not self._after_close(market_of(symbol)):
+                continue
+            if self.account.positions.get(symbol) is None:
+                continue
+            df = None
+            item = daily_batch.get(symbol)
+            if item is not None:
+                df = item[0] if isinstance(item, tuple) else item
+            try:
+                if df is None or len(df) == 0:
+                    df = cache.load(symbol, "daily")
+                if df is None or len(df) == 0:
+                    continue
+                day_df = df[df["time"].astype(str).str[:10] == today]
+                if day_df.empty:
+                    # 当日日K尚未收线/缓存未更新，留待下一轮（如 18:30 日线轮）
+                    continue
+                res = shadow_at(day_df, f"{today} 23:59:59", period="daily",
+                                cfg=self._shadow_cfg)
+                if not res.has_upper:
+                    continue
+            except Exception as exc:  # noqa: BLE001 - 单标的判定失败不阻断
+                self.logger.warning("上影线判定失败 %s: %s", symbol, exc)
+                continue
+            bar_time = str(ev.get("bar_time") or "")
+            period = str(ev.get("period") or "")
+            close = float(ev.get("close") or 0)
+            if self._stash_pending(symbol, period, bar_time, "SELL", close,
+                                   force_backfill=True, reason="upper_shadow"):
+                out.append({"symbol": symbol, "period": period,
+                            "bar_time": bar_time, "reason": "upper_shadow"})
+        if out:
+            self.logger.info("上影线补单登记：%d 只（%s）",
+                             len(out), ", ".join(r["symbol"] for r in out))
+        return out
+
     def on_scan_end(self, frames: dict[str, dict]) -> list[dict]:
         """扫描结束：撮合挂单 → 刷新市值 → 记净值。返回本轮成交列表供看板使用。
 
@@ -573,6 +710,11 @@ class TradeEngine:
             fills = self._match_open_orders(frames)
             self._mark_prices(frames)
             self._risk_exits(frames)
+            # 收盘后日K上影线卖点补单登记（2026-12-25）：不阻断主流程
+            try:
+                self.register_upper_shadow_backfills(frames)
+            except Exception as exc:  # noqa: BLE001
+                self.logger.warning("上影线补单登记失败: %s", exc)
             from domains.common.api import flows
             f = flows(self.store)
             mv = self.account.market_value

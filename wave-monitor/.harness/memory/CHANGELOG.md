@@ -5,6 +5,7 @@
 
 | 日期 | 改动与动机 | 影响 / 验收 |
 |---|---|---|
+| 2026-12-25 | 收盘日K上影线卖点强制补单（`order_exec`）：当日产生 SELL + 已收盘 + 当日日K显著上影线 + 有持仓，不管是否已有挂出卖单，均登记 `force_backfill=True` 补单；次日 `backfill_pending` 撤昨日在挂 SELL 单并以独立幂等键 `...\|UPPER_SHADOW` 挂补单 | 用户要求上影线卖点次日必补；`PendingSignals.add(force_backfill=...)` 同 key 升级覆盖、`TradeEngine.register_upper_shadow_backfills`（卖点来源=内存+当日 scan_history）在 `on_scan_end` 收盘后调用；新增 `tests/test_upper_shadow_backfill.py` 12 例，全量 **589 tests OK**；设计文档 `designs/2026-12-25-收盘上影线卖点强制补单.md` |
 | 2026-12-25 | `candle_shadow` 影线全幅占比门 `min_range_ratio` 默认 0.5 → 0.6（用户调整标准） | `shadow.py` / `api.py` 默认值、`config.yaml`/example、`README.md`、术语表同步；按新口径更新测试样本与期望（新增 2 例，本域 25 例），全量 **577 tests OK**；0.6 下单根不再可能出现 `both`，买卖点/风控/看板零改 |
 | 2026-12-25 | 新建 `domains/candle_shadow/`（显著影线口径纯计算域）：`upper/lower` 相对实体倍数与全幅占比双门判定 `has_upper`/`has_lower`/`shadow_type`，`shadow_at`/`shadow_series`/`load_shadow_config` 只回溯；`config.yaml`/example 新增独立 `candle_shadow` 段 | 用户要求新增业务域判断 K 线上/下影线；新增 `tests/test_candle_shadow.py` 23 例，全量 **575 tests OK**（基线 552）；py_compile/import 冒烟通过；买卖点/风控/账本/看板/定时任务零改；设计文档 `designs/2026-12-25-K线影线判定域.md` |
 | 2026-12-23 | Tab2 六大主题「券商」替换为「地产」（`pt02003711` → `pt02311023` 房地产开发概念，与原券商同属概念榜口径，上涨家数与资金字段齐全） | config/config.example/DEFAULT_THEMES/README/设计文档同步；重跑 12-22 快照并推送看板 |
