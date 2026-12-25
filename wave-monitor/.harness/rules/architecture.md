@@ -33,6 +33,7 @@
 | `domains/signals/` | ②③ 买卖点生成 + 买点过滤：`indicator.py` | `api.py` 导出 `compute_indicators`/`latest_signal` |
 | `domains/kdj_score/` | KDJ 金叉临近度打分（−10~+10，纯函数、只回溯；已接入买点过滤，分数由编排层传入） | `api.py` 导出 `score_at`/`score_series`/`load_score_config` |
 | `domains/sar/` | 指定级别（m60/daily）的 Wilder 抛物线 SAR（纯函数、只回溯，不参与买卖点判定；供 `tools/sar_signal_table.py` 出交叉表） | `api.py` 导出 `sar_at`/`sar_series`/`load_sar_config` |
+| `domains/candle_shadow/` | K 线上影线 / 下影线判定（显著影线口径，纯函数、只回溯，不参与买卖点判定） | `api.py` 导出 `shadow_at`/`shadow_series`/`load_shadow_config` |
 | `domains/market_trend/` | 四大指数纯技术观察（收盘市场总结）：纯规则无打分，日线/周线本地增量缓存；内置 18:30 日线轮，不参与买卖点判定 | `api.py` 导出 `run_daily`/`board_block`/`load_config`/`INDICES` |
 | `domains/risk_exit/` | ④ 风控卖点：`sell_rules.py`（判定）、`risk_engine.py`（执行） | `api.py` 导出 `evaluate_risk`/`signal_sell_mask` |
 | `domains/order_exec/` | ⑤ 下单：`trade_engine.py`、`order_store.py`、`pending_signals.py` | `api.py` 导出 `TradeEngine`/`OrderStore`/`buy_qty` |

@@ -5,6 +5,7 @@
 
 | 日期 | 改动与动机 | 影响 / 验收 |
 |---|---|---|
+| 2026-12-25 | 新建 `domains/candle_shadow/`（显著影线口径纯计算域）：`upper/lower` 相对实体倍数与全幅占比双门判定 `has_upper`/`has_lower`/`shadow_type`，`shadow_at`/`shadow_series`/`load_shadow_config` 只回溯；`config.yaml`/example 新增独立 `candle_shadow` 段 | 用户要求新增业务域判断 K 线上/下影线；新增 `tests/test_candle_shadow.py` 23 例，全量 **575 tests OK**（基线 552）；py_compile/import 冒烟通过；买卖点/风控/账本/看板/定时任务零改；设计文档 `designs/2026-12-25-K线影线判定域.md` |
 | 2026-12-23 | Tab2 六大主题「券商」替换为「地产」（`pt02003711` → `pt02311023` 房地产开发概念，与原券商同属概念榜口径，上涨家数与资金字段齐全） | config/config.example/DEFAULT_THEMES/README/设计文档同步；重跑 12-22 快照并推送看板 |
 | 2026-12-22 | 收盘市场总结改为三 Tab（新增 `industry_trend` 域）：Tab1 大盘指数内容逐字不变；Tab2 六大主题（半导体/券商/保险/创新药/人形机器人/鸿蒙）按方案 5.5 维度；Tab3 124 个申万行业五维条件打分 Top6 + 状态标签（方案 1.5/1.7/2/3）。板块日 K 独立增量缓存、板块榜按日落盘，命中 0 请求、历史复跑不冒充实时数据 | 551 tests OK；12-22 实跑 6 主题 + 124 行业选 6，二次运行 K 线与榜 0 请求；看板推送云端 page version 205 |
 | 2026-12-22 | 重放后当日未成交挂单状态补齐（`replay_recent` + `scan_log`）：根因是重放只在成交时 `store.append`，未成交买单/卖单不落账本（101 笔全 FILLED），看板拿不到挂单状态；新增 `record_unfilled_order()` 落盘 CANCELLED/SUBMITTED 订单（不改账户/净值），`_signal_status_text` 当日撤单灰字改「当日未成交」，`_attach_unfilled_pending` 按账本撤单订单补「挂单中 … 挂出」事件行并沿用 `_dedupe_pending` 按日去重 | 用户做重放后发现当日未成交挂单既不显示挂单中也不显示当日未成交；重跑 11-23~12-22 后账本 101 FILLED + 10 CANCELLED、事件行 5→15、「当日未成交」灰字 10 处、每日已实现/当日合计 22/22 零差异；541 tests OK、parity OK；已推送云端 page version 204 |

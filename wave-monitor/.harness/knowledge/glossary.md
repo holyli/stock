@@ -20,6 +20,7 @@
 | KDJ D | KDJ 指标 D 值，`kdj_d_max: 36` 买点过滤 | `indicator.py` |
 | 胜率（信号质量） | 放行买点中 `fwd > 0` 的占比；**不是**策略交易胜率 | 见 `domain.md` |
 | 复权 qfq | 前复权，截图对照与历史回测统一口径 | `CONTEXT.md` |
+| 上影线 / 下影线 | `upper = high − max(open, close)`、`lower = min(open, close) − low`；显著影线需同时满足 ≥实体×`min_body_mult` 且占全幅≥`min_range_ratio`（默认 1.0 / 0.5）；纯计算不参与判定 | `domains/candle_shadow/` |
 
 ## 二、模拟盘与执行
 

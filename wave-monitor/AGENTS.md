@@ -6,7 +6,7 @@
 ## 0. 项目一句话
 
 A 股 / 港股波段信号监控 + 本地模拟盘。60 分钟与日线**彻底分离**，命中买卖点推企微并可选驱动模拟撮合；不接券商。
-**代码按业务域组织**在 `domains/<域>/`（data_feed/signals/risk_exit/order_exec/matching/backfill/dashboard/notify/common/kdj_score/sar/market_trend/config），跨域调用只走 `api.py`，根目录只留 `main.py` 编排。
+**代码按业务域组织**在 `domains/<域>/`（data_feed/signals/risk_exit/order_exec/matching/backfill/dashboard/notify/common/kdj_score/sar/candle_shadow/market_trend/config），跨域调用只走 `api.py`，根目录只留 `main.py` 编排。
 
 **铁律：改代码先出设计文档并等用户确认 → 编码 → 自动跑单测 → 自测验收 → 提交 → 记变更。任何一步不可跳过。**
 
