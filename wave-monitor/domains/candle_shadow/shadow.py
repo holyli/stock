@@ -11,11 +11,12 @@
     total = max(high - low, 0)
     upper_ratio / lower_ratio / body_ratio = 各自长度 ÷ total（total == 0 记 0）
 
-显著影线判定（默认 min_body_mult=1.0、min_range_ratio=0.5）：
+显著影线判定（默认 min_body_mult=1.0、min_range_ratio=0.6）：
     上影线 = upper >= body × min_body_mult 且 upper / total >= min_range_ratio
     下影线 = lower >= body × min_body_mult 且 lower / total >= min_range_ratio
-    二者可同时成立（如 body=0、上下影等长的十字星），shadow_type 取
-    "upper" / "lower" / "both" / "none"。比较带 1e-9 浮点容差。
+    shadow_type 取 "upper" / "lower" / "both" / "none"。比较带 1e-9 浮点容差。
+    默认 0.6 下单根不可能同时满足上/下影线（两端占比之和 ≤ 1），"both"
+    仅在把 min_range_ratio 调到 ≤ 0.5 时才可能出现（如等长十字星）。
 """
 
 from __future__ import annotations
@@ -44,7 +45,7 @@ class ShadowConfig:
     """显著影线阈值。影线相对实体的最小倍数、相对全幅的最小占比。"""
 
     min_body_mult: float = 1.0
-    min_range_ratio: float = 0.5
+    min_range_ratio: float = 0.6
 
     def __post_init__(self) -> None:
         if not np.isfinite(self.min_body_mult) or self.min_body_mult < 0:

@@ -5,10 +5,11 @@
 ## 算法口径
 
 - 几何量：`body = |close − open|`，`upper = high − max(open, close)`，`lower = min(open, close) − low`（负值钳 0），`total = high − low`；`upper_ratio = upper / total`、`lower_ratio = lower / total`、`body_ratio = body / total`（`total == 0` 记 0）。
-- 显著影线（默认 `min_body_mult=1.0`、`min_range_ratio=0.5`）：
+- 显著影线（默认 `min_body_mult=1.0`、`min_range_ratio=0.6`）：
   - 上影线：`upper >= body × min_body_mult` 且 `upper_ratio >= min_range_ratio`
   - 下影线：`lower >= body × min_body_mult` 且 `lower_ratio >= min_range_ratio`
-- `shadow_type` 取 `upper` / `lower` / `both` / `none`；`body=0`、上下影等长的十字星记 `both`。比较带 `1e-9` 浮点容差，OHLC 含缺数的行判定为 `none`、几何量为 NaN。
+- `shadow_type` 取 `upper` / `lower` / `both` / `none`。比较带 `1e-9` 浮点容差，OHLC 含缺数的行判定为 `none`、几何量为 NaN。
+- 默认 `min_range_ratio=0.6` 时两端占比之和不可能同时 ≥ 0.6，故 `both` 不会出现；仅当把该阈值调到 ≤ 0.5 时（如 `body=0`、上下影等长的十字星）才会记 `both`。
 - 中文 / 英文列名由 `domains.signals.api.normalize_columns` 统一，时间升序；`period` 仅作结果标注，周期隔离由调用方保证（`merge_cross_period: false`）。
 
 ## 接口（`api.py`）
@@ -25,8 +26,9 @@
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `min_body_mult` | 1.0 | 影线相对实体的最小倍数 |
-| `min_range_ratio` | 0.5 | 影线占全幅（`high − low`）的最小比例 |
+| `min_range_ratio` | 0.6 | 影线占全幅（`high − low`）的最小比例 |
 
 ## 变更记录
 
 - 2026-12-25：新建域，显著影线口径 + `shadow_at` / `shadow_series` / `load_shadow_config`，纯计算不接入判定链。
+- 2026-12-25：按用户要求 `min_range_ratio` 默认 0.5 → 0.6（代码、配置与测试同步）。

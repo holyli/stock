@@ -42,7 +42,7 @@ def load_shadow_config(path=None) -> ShadowConfig:
     try:
         return ShadowConfig(
             min_body_mult=num("min_body_mult", 1.0),
-            min_range_ratio=num("min_range_ratio", 0.5),
+            min_range_ratio=num("min_range_ratio", 0.6),
         )
     except ValueError:
         return ShadowConfig()

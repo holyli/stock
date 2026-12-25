@@ -67,7 +67,7 @@ sar:
 # K 线影线判定（domains/candle_shadow/；不参与买卖点判定）
 candle_shadow:
   min_body_mult: 1.0
-  min_range_ratio: 0.5
+  min_range_ratio: 0.6
 
 # 收盘市场总结（domains/market_trend/；四大指数纯技术观察，内置 18:30 日线轮；不参与买卖点判定）
 market_trend:

@@ -45,14 +45,14 @@ class TestShadowGeometry(unittest.TestCase):
 
     def test_lower_shadow_bullish_and_bearish(self):
         """下影都按 min(open, close) - low 计。"""
-        df = _bars([(11, 11.2, 8.5, 10), (10, 10.3, 7.5, 9)])
+        df = _bars([(11, 11.2, 8.0, 10), (10, 10.3, 7.0, 9)])
         out = shadow_series(df, cfg=ShadowConfig())
-        np.testing.assert_allclose(out["lower"], [1.5, 1.5], atol=1e-9)
+        np.testing.assert_allclose(out["lower"], [2.0, 2.0], atol=1e-9)
         np.testing.assert_allclose(out["upper"], [0.2, 0.3], atol=1e-9)
         self.assertEqual(list(out["shadow_type"]), ["lower", "lower"])
 
-    def test_both_shadows_doji(self):
-        """实体为 0、上下影等长（十字星）→ both。"""
+    def test_both_shadows_doji_default_0_6_is_none(self):
+        """默认 0.6 下，等长十字星两端占比各 0.5，均不达标 → none。"""
         out = shadow_series(_bars([(10, 12, 8, 10)]), cfg=ShadowConfig())
         row = out.iloc[0]
         self.assertEqual(row["body"], 0.0)
@@ -60,9 +60,17 @@ class TestShadowGeometry(unittest.TestCase):
         self.assertEqual(row["lower"], 2.0)
         self.assertEqual(row["upper_ratio"], 0.5)
         self.assertEqual(row["lower_ratio"], 0.5)
-        self.assertTrue(bool(row["has_upper"]))
-        self.assertTrue(bool(row["has_lower"]))
-        self.assertEqual(row["shadow_type"], "both")
+        self.assertFalse(bool(row["has_upper"]))
+        self.assertFalse(bool(row["has_lower"]))
+        self.assertEqual(row["shadow_type"], "none")
+
+    def test_both_shadows_when_range_ratio_permits(self):
+        """把占比门调到 0.5 时，等长十字星记 both（验证 both 分支）。"""
+        cfg = ShadowConfig(min_range_ratio=0.5)
+        out = shadow_series(_bars([(10, 12, 8, 10)]), cfg=cfg)
+        self.assertTrue(bool(out["has_upper"].iloc[0]))
+        self.assertTrue(bool(out["has_lower"].iloc[0]))
+        self.assertEqual(out["shadow_type"].iloc[0], "both")
 
     def test_small_shadows_none(self):
         """实体占主导、两端影线均不显著 → none。"""
@@ -103,12 +111,12 @@ class TestShadowGeometry(unittest.TestCase):
         df = pd.DataFrame({
             "时间": ["2026-01-03", "2026-01-01"],
             "开盘": [10.0, 10.0],
-            "最高": [12.0, 13.0],
-            "最低": [8.0, 9.8],
+            "最高": [10.5, 13.0],
+            "最低": [7.5, 9.8],
             "收盘": [10.0, 11.0],
         })
         out = shadow_series(df, cfg=ShadowConfig())
-        self.assertEqual(list(out["shadow_type"]), ["upper", "both"])
+        self.assertEqual(list(out["shadow_type"]), ["upper", "lower"])
         self.assertEqual(list(out["time"]), list(pd.to_datetime(["2026-01-01", "2026-01-03"])))
 
     def test_empty_frame(self):
@@ -126,12 +134,19 @@ class TestShadowGeometry(unittest.TestCase):
 
 class TestShadowThreshold(unittest.TestCase):
     def test_inclusive_boundary(self):
-        """upper == body 且 upper_ratio == 0.5 时命中上影线。"""
-        out = shadow_series(_bars([(10, 12, 10, 11)]), cfg=ShadowConfig())
+        """upper_ratio == 0.6 时命中上影线（>= 边界）。"""
+        out = shadow_series(_bars([(10, 11.0, 10, 10.4)]), cfg=ShadowConfig())
         row = out.iloc[0]
-        self.assertAlmostEqual(row["upper"], row["body"], places=9)
-        self.assertAlmostEqual(row["upper_ratio"], 0.5, places=9)
+        self.assertAlmostEqual(row["upper"], 0.6, places=9)
+        self.assertAlmostEqual(row["body"], 0.4, places=9)
+        self.assertAlmostEqual(row["upper_ratio"], 0.6, places=9)
         self.assertEqual(row["shadow_type"], "upper")
+
+    def test_body_mult_inclusive_boundary(self):
+        """占比门放松到 0.4 时，upper == body × min_body_mult 命中（>= 边界）。"""
+        cfg = ShadowConfig(min_body_mult=2.0, min_range_ratio=0.4)
+        out = shadow_series(_bars([(10, 13, 10, 11)]), cfg=cfg)  # upper=2, body=1, ratio=2/3
+        self.assertEqual(out["shadow_type"].iloc[0], "upper")
 
     def test_body_mult_gate(self):
         """提高实体倍数门后，影线短于实体则不命中。"""
@@ -158,21 +173,21 @@ class TestShadowThreshold(unittest.TestCase):
     def test_multi_bar_mixed_types(self):
         """混合序列逐根类型：upper / lower / both / none。"""
         df = _bars([
-            (10, 13, 10, 11),    # upper=2, body=1, total=3 → upper
-            (11, 11.2, 8.5, 10), # lower=1.5, body=1, total=2.7 → lower
-            (10, 12, 8, 10),     # both
+            (10, 13, 10, 11),    # upper_ratio=2/3 → upper
+            (11, 11.2, 8.0, 10), # lower_ratio=2/3.2 → lower
+            (10, 12, 8, 10),     # 比值 0.5/0.5，默认 0.6 下不达标 → none
             (10, 12.5, 9.8, 12), # none
         ])
         self.assertEqual(list(shadow_series(df, cfg=ShadowConfig())["shadow_type"]),
-                         ["upper", "lower", "both", "none"])
+                         ["upper", "lower", "none", "none"])
 
 
 class TestShadowAt(unittest.TestCase):
     def setUp(self):
         self.df = _bars([
             (10, 13, 10, 11),     # 01-01 upper
-            (11, 11.2, 8.5, 10),  # 01-02 lower
-            (10, 12, 8, 10),      # 01-03 both
+            (11, 11.2, 8.0, 10),  # 01-02 lower
+            (10, 12, 8, 10),      # 01-03 none（0.5 < 0.6）
         ])
 
     def test_at_takes_last_bar_not_after(self):
@@ -180,7 +195,7 @@ class TestShadowAt(unittest.TestCase):
         self.assertEqual(r.shadow_type, "lower")
         self.assertEqual(str(r.as_of.date()), "2026-01-02")
         self.assertEqual(r.period, "daily")
-        self.assertAlmostEqual(r.lower, 1.5, places=9)
+        self.assertAlmostEqual(r.lower, 2.0, places=9)
 
     def test_at_before_first_bar_returns_empty(self):
         r = shadow_at(self.df, "2025-12-31", cfg=ShadowConfig())
@@ -210,16 +225,16 @@ class TestShadowAt(unittest.TestCase):
 class TestLoadShadowConfig(unittest.TestCase):
     def test_default_config(self):
         cfg = load_shadow_config()
-        self.assertEqual(cfg, ShadowConfig(min_body_mult=1.0, min_range_ratio=0.5))
+        self.assertEqual(cfg, ShadowConfig(min_body_mult=1.0, min_range_ratio=0.6))
 
     def test_custom_yaml(self):
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "config.yaml"
             p.write_text(yaml.safe_dump({"candle_shadow": {
-                "min_body_mult": 1.5, "min_range_ratio": 0.6,
+                "min_body_mult": 1.5, "min_range_ratio": 0.7,
             }}), encoding="utf-8")
             self.assertEqual(load_shadow_config(p),
-                             ShadowConfig(min_body_mult=1.5, min_range_ratio=0.6))
+                             ShadowConfig(min_body_mult=1.5, min_range_ratio=0.7))
 
     def test_missing_and_invalid_section_fallback(self):
         with tempfile.TemporaryDirectory() as td:
