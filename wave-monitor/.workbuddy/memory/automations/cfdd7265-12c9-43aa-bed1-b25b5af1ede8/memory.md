@@ -1,5 +1,16 @@
 # 60 分钟波段扫描 · 执行记录
 
+## 2026-12-24 14:21
+- 命令：`cd /Users/holyli/stock/wave-monitor && .venv/bin/python main.py --period m60`，退出码 0。
+- 结果：A股=开市 港股=开市；m60 共 32 只 / 1 次请求，新增 162 行（6 只取数、26 只用缓存）。
+- 信号：无任何买卖信号，推送 0 条，失败 0 项；看板 output/扫描看板.html 已更新。
+
+## 2026-12-23 14:53
+- 命令：`cd /Users/holyli/stock/wave-monitor && .venv/bin/python main.py --period m60`，退出码 0。
+- 结果：A股=开市 港股=开市；m60 共 32 只，均已覆盖最新收线，本轮 0 请求（缓存命中，正常）。
+- 信号：无任何买卖信号，推送 0 条，失败 0 项；看板 output/扫描看板.html 已更新。
+- 备注：14:53:42 同一分钟重复触发一次，结果一致（0 请求、无信号、未重复推送），属重复触发。
+
 ## 2026-12-22 14:16
 - 命令：`cd /Users/holyli/stock/wave-monitor && .venv/bin/python main.py --period m60`，退出码 0。
 - 结果：A股=开市 港股=开市；m60 共 32 只 / 2 次请求，新增 662 行（0 只直接用缓存），最新收线 14:00。
